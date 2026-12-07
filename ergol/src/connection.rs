@@ -55,6 +55,16 @@ pub async fn connect(url: &str) -> Result<Connection, Error> {
 }
 
 impl Connection {
+    /// Whether the connection was closed, by the server or after an error.
+    pub fn is_closed(&self) -> bool {
+        match self {
+            #[cfg(feature = "postgres")]
+            Connection::Postgres(c) => c.is_closed(),
+            #[cfg(feature = "sqlite")]
+            Connection::Sqlite(c) => c.is_closed(),
+        }
+    }
+
     /// Starts a transaction, rolled back unless it is committed.
     pub async fn transaction(&mut self) -> Result<Transaction<'_>, Error> {
         Ok(match self {

@@ -385,10 +385,12 @@ version = "0.2.0"
 dependencies = [
  "bytes",
  "chrono",
+ "deadpool",
  "deadpool-postgres",
  "ergol_macros",
  "inventory",
  "postgres-protocol",
+ "rocket_db_pools",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1460,8 +1462,6 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6578b2740ceee3e78bff63fe9299d964b7e68318446cdcb9af3b9cab46e1e9d"
 dependencies = [
- "deadpool",
- "deadpool-postgres",
  "rocket",
  "rocket_db_pools_codegen",
  "version_check",

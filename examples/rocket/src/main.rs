@@ -2,15 +2,16 @@
 extern crate rocket;
 
 use rocket::fairing::AdHoc;
-use rocket_db_pools::{Connection, Database, deadpool_postgres};
+use rocket_db_pools::{Connection, Database};
 
 use ergol::prelude::*;
 use ergol::schema::Schema;
 
-/// The pool of `[default.databases.db]` in Rocket.toml, managed by rocket_db_pools.
+/// The pool of `[default.databases.db]` in Rocket.toml, managed by rocket_db_pools: Postgres or
+/// SQLite, depending on its URL.
 #[derive(Database)]
 #[database("db")]
-struct Db(deadpool_postgres::Pool);
+struct Db(ergol::rocket::Pool);
 
 #[ergol]
 pub struct Item {
@@ -48,10 +49,8 @@ fn rocket() -> _ {
         .attach(AdHoc::try_on_ignite("Reset database", |rocket| async {
             let db = Db::fetch(&rocket).unwrap().get().await.unwrap();
             let schema = Schema::current();
-            db.batch_execute(&schema.drop(ergol::Dialect::Postgres))
-                .await
-                .unwrap();
-            db.batch_execute(&schema.create(ergol::Dialect::Postgres))
+            db.batch_execute(&schema.drop(db.dialect())).await.unwrap();
+            db.batch_execute(&schema.create(db.dialect()))
                 .await
                 .unwrap();
             Ok(rocket)

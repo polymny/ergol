@@ -54,10 +54,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.88
+      - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
-      # Without uuid and sqlite, whose current versions (uuid, rusqlite) need Rust 1.89.
-      - run: cargo check -p ergol -p ergol_macros --lib --features cli,chrono,time,json,deadpool-postgres-0_13 --locked
+      - run: cargo check -p ergol -p ergol_macros --lib --all-features --locked
 
   book:
     name: Book

@@ -106,7 +106,7 @@ from building SQL in the macro.
 | `user.save(&db)` on a plain `User` | `save` on a `Tracked<User>`, which every query returns |
 | `UserWithoutId` | `NewUser` |
 | `project.update_role(&user, role, &db)` (many to many) | `project.add_user(&user, role, &db)`, which updates the extra values of an existing link |
-| `with-rocket`, and its pool of `Ergol` | `rocket_db_pools` with `deadpool_postgres`, and the `deadpool-postgres-0_13` feature; pass `&*db` |
+| `with-rocket`, and its pool of `Ergol` | `rocket_db_pools` with `ergol::rocket::Pool` (the `rocket-db-pools-0_2` feature), for Postgres or SQLite; pass `&*db` |
 | `with-chrono-0_4`, `with-serde_json-1`, `with-uuid-1`, `with-time-0_3` | `chrono`, `json`, `uuid`, `time` |
 | `with-serde` | always on: relations and `Tracked` serialize as their value |
 | `cargo install ergol_cli`, `ergol save` | a binary in the crate calling `ergol::cli::main()`: `cargo run --bin ergol -- save` |
@@ -283,8 +283,9 @@ are seen as a drop and a create: edit the SQL to rename instead.
 ## Features
 
 `postgres` (default) and `sqlite`, the backends; `cli`, `chrono`, `time` (0.3), `uuid` (1), `json`
-(`serde_json::Value` and `Json<T>`, stored as `JSONB`), and `deadpool-postgres-0_13` to run
-queries on a deadpool connection, such as the ones `rocket_db_pools` 0.2 hands out.
+(`serde_json::Value` and `Json<T>`, stored as `JSONB`); `rocket-db-pools-0_2` for
+`ergol::rocket::Pool`, a pool of connections to the database of a URL for `rocket_db_pools` 0.2;
+and `deadpool-postgres-0_13` to run queries on a deadpool-postgres connection.
 
 ## Examples
 
@@ -295,6 +296,9 @@ queries on a deadpool connection, such as the ones `rocket_db_pools` 0.2 hands o
   examples of ergol 0.1, ported.
 - `examples/rocket`: the Rocket example of ergol 0.1, on `rocket_db_pools`.
 - `examples/rocket_api`: a JSON API on Rocket 0.5 with migrations.
+
+The Rocket examples run on Postgres or SQLite, depending on the URL of their `Rocket.toml` (or
+`ROCKET_DATABASES='{db={url="sqlite://app.sqlite"}}'`).
 
 ## Tests
 
@@ -311,6 +315,5 @@ The compile error tests (`tests/ui`) compare the compiler messages, which depend
 they run with `cargo test --test ui`, without features.
 
 `ci/run-examples.sh` runs every example against `DATABASE_URL` (which it wipes), the Rocket ones
-included, then those that can on SQLite. The GitHub workflow runs all of it, plus `rustfmt`, `clippy` and a build with the
-minimal Rust version (1.88, without the `uuid` and `sqlite` features, whose dependencies need
-1.89).
+included, then those that can (the Rocket ones too) on SQLite. The GitHub workflow runs all of
+it, plus `rustfmt`, `clippy` and a build with the minimal Rust version (1.89).

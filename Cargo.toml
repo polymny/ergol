@@ -5,8 +5,8 @@ members = ["ergol", "ergol-macros", "examples/*"]
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-# Let chains. Some optional dependencies need more recent versions (uuid 1.29: 1.89).
-rust-version = "1.88"
+# Let chains (1.88); uuid 1.29, rusqlite 0.43 and rocket 0.5.4 need 1.89.
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 authors = ["Thomas Forgione <thomas@forgione.fr>"]
 repository = "https://github.com/polymny/ergol"

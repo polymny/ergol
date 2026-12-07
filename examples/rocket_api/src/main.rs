@@ -1,17 +1,18 @@
-//! Run the migrations first: `cargo run --bin rocket-api-ergol -- migrate`.
+//! Run the migrations first: `cargo run --bin rocket-api-ergol -- migrate`. The database is the
+//! one of Rocket.toml, Postgres or SQLite.
 
 use ergol::prelude::*;
 use rocket::http::Status;
 use rocket::serde::json::Json;
 use rocket::{get, launch, patch, post, routes};
 use rocket_api::{User, user};
-use rocket_db_pools::{Connection, Database, deadpool_postgres};
+use rocket_db_pools::{Connection, Database};
 use serde::Deserialize;
 
-/// The pool of `[default.databases.db]` in Rocket.toml.
+/// The pool of `[default.databases.db]` in Rocket.toml: Postgres or SQLite, depending on its URL.
 #[derive(Database)]
 #[database("db")]
-struct Db(deadpool_postgres::Pool);
+struct Db(ergol::rocket::Pool);
 
 type Result<T> = std::result::Result<T, (Status, String)>;
 

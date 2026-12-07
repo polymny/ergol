@@ -5,6 +5,6 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-ergol = { path = "../../ergol", features = ["deadpool-postgres-0_13"] }
+ergol = { path = "../../ergol", features = ["sqlite", "rocket-db-pools-0_2"] }
 rocket = "0.5.1"
-rocket_db_pools = { version = "0.2", features = ["deadpool_postgres"] }
+rocket_db_pools = "0.2"

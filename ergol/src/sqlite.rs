@@ -67,6 +67,11 @@ impl Connection {
         Ok(Connection { jobs })
     }
 
+    /// Whether the thread of the connection stopped (a function given to `call` panicked).
+    pub fn is_closed(&self) -> bool {
+        self.send(|_| ()).is_err()
+    }
+
     /// Runs `f` on the thread of the connection.
     pub async fn call<T: Send + 'static>(
         &self,

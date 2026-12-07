@@ -8,6 +8,7 @@ error[E0277]: the trait bound `i32: From<&str>` is not satisfied
    |
    = help: `i32` implements trait `From<T>`:
              From<bool>
+             From<errno::Errno>
              From<i16>
              From<i8>
              From<socket2::Domain>
@@ -16,6 +17,7 @@ error[E0277]: the trait bound `i32: From<&str>` is not satisfied
              From<socket2::Protocol>
              From<socket2::Type>
              From<socket2::Type>
+             From<tokio::signal::unix::SignalKind>
              From<u16>
              From<u8>
              From<zerocopy::byteorder::I16<O>>
@@ -39,6 +41,7 @@ error[E0277]: the trait bound `i32: From<&str>` is not satisfied
    |
    = help: `i32` implements trait `From<T>`:
              From<bool>
+             From<errno::Errno>
              From<i16>
              From<i8>
              From<socket2::Domain>
@@ -47,6 +50,7 @@ error[E0277]: the trait bound `i32: From<&str>` is not satisfied
              From<socket2::Protocol>
              From<socket2::Type>
              From<socket2::Type>
+             From<tokio::signal::unix::SignalKind>
              From<u16>
              From<u8>
              From<zerocopy::byteorder::I16<O>>

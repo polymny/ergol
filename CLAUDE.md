@@ -26,6 +26,7 @@ worktree), and is only read, never changed.
   - `postgres.rs`: `Value` as `ToSql`/`FromSql`, the tokio-postgres and deadpool executors.
   - `sqlite.rs`: `sqlite::Connection` (rusqlite in a thread per connection) and `Transaction`.
   - `connection.rs`: `connect(url)`, and `Connection`/`Transaction`, an enum of the backends.
+  - `rocket.rs`: `rocket::Pool`, a deadpool pool of `Connection`s for rocket_db_pools.
   - `cli/`: the migration commands and `diff`, per dialect.
 - `ergol-macros/src`: `model.rs` parses the struct, `entity.rs` generates the code,
   `db_enum.rs`, `naming.rs`.
@@ -98,8 +99,8 @@ ci/run-examples.sh              # every example, wipes DATABASE_URL
 
 - Code and comments in English; comments say why, not what. `cargo fmt`, and no clippy warnings
   (`cargo clippy --workspace --all-targets --all-features -- -D warnings`).
-- Minimal Rust version 1.88 (let chains), checked by the CI without the `uuid` and `sqlite`
-  features, whose current versions (uuid, rusqlite) need 1.89.
+- Minimal Rust version 1.89 (let chains, and what uuid, rusqlite and rocket need), checked by the
+  CI with every feature.
 - `Cargo.lock` pins `pin-project-lite` to 0.2.16, a yanked version: every later one was yanked or
   younger than the 3 days minimum publish age of the maintainer's Cargo config. Update it when a
   newer one is old enough.

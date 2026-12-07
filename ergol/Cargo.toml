@@ -22,6 +22,8 @@ uuid = ["dep:uuid"]
 json = ["dep:serde_json"]
 # Lets a deadpool-postgres 0.13 connection (the one rocket_db_pools 0.2 hands out) run queries.
 deadpool-postgres-0_13 = ["postgres", "dep:deadpool-postgres-0_13"]
+# `ergol::rocket::Pool`, a pool of connections to the database of any URL for rocket_db_pools 0.2.
+rocket-db-pools-0_2 = ["dep:rocket_db_pools-0_2", "dep:deadpool"]
 
 [dependencies]
 ergol_macros = { path = "../ergol-macros", version = "0.2.0" }
@@ -41,12 +43,15 @@ chrono = { version = "0.4", optional = true }
 time = { version = "0.3", optional = true }
 uuid = { version = "1.29", optional = true }
 deadpool-postgres-0_13 = { package = "deadpool-postgres", version = "0.13", optional = true }
+rocket_db_pools-0_2 = { package = "rocket_db_pools", version = "0.2", optional = true }
+deadpool = { version = "0.12", default-features = false, features = ["managed", "rt_tokio_1"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 uuid = { version = "1.29", features = ["v4"] }
 serde = { version = "1.0", features = ["derive"] }
 trybuild = "1"
+rocket_db_pools-0_2 = { package = "rocket_db_pools", version = "0.2" }
 serde_json = "1.0"
 chrono = "0.4"
 time = "0.3"
@@ -80,6 +85,10 @@ required-features = ["cli"]
 
 [[test]]
 name = "transactions"
+
+[[test]]
+name = "rocket"
+required-features = ["rocket-db-pools-0_2"]
 
 # Compile errors of the macros, no database needed.
 [[test]]

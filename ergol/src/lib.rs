@@ -48,6 +48,8 @@ mod value;
 pub mod cli;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+#[cfg(feature = "rocket-db-pools-0_2")]
+pub mod rocket;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 

@@ -25,7 +25,8 @@ transactions and savepoints are the same whatever the backend.
 
 A connection of one backend can also be used directly, to configure it as you need:
 a `tokio_postgres::Client` (for TLS, for instance) or its transactions, a deadpool-postgres
-connection (see [Rocket](./rocket.md)), or an `ergol::sqlite::Connection`. They implement
+connection, or an `ergol::sqlite::Connection`. With Rocket, `ergol::rocket::Pool` opens the
+database of the URL of `Rocket.toml` (see [Rocket](./rocket.md)). They implement
 `ergol::Executor`, which is what the queries take; `ergol::Connection::Postgres(client)` wraps a
 client of your own.
 
