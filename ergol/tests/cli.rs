@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 
 use ergol::cli::run_in;
 use ergol::prelude::*;
-use ergol::schema::{Column, ColumnType, Schema, Table};
-use ergol::tokio_postgres::Client;
+use ergol::schema::{Column, ColumnType, Schema, Table, Type};
+use ergol::{Connection, Dialect};
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Small,
     Big,
@@ -50,20 +50,25 @@ async fn run(name: &str, dir: &Path, command: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The file of the SQL applying a migration on the backend of the tests.
+fn up() -> &'static str {
+    match common::dialect() {
+        Dialect::Postgres => "up.postgres.sql",
+        Dialect::Sqlite => "up.sqlite.sql",
+    }
+}
+
 /// The catalog without the table in which ergol records the applied migrations.
-async fn tables(db: &Client) -> common::Catalog {
+async fn tables(db: &Connection) -> common::Catalog {
     let mut catalog = common::catalog(db).await;
     catalog.columns.retain(|c| c.0 != "ergol_migrations");
     catalog.constraints.retain(|c| c.0 != "ergol_migrations");
     catalog
 }
 
-async fn applied(db: &Client) -> Vec<i32> {
-    let rows = db
-        .query("SELECT version FROM ergol_migrations ORDER BY version", &[])
-        .await
-        .unwrap();
-    rows.iter().map(|r| r.get(0)).collect()
+async fn applied(db: &Connection) -> Vec<i32> {
+    let rows = common::strings(db, "SELECT version FROM ergol_migrations ORDER BY version").await;
+    rows.iter().map(|r| r[0].parse().unwrap()).collect()
 }
 
 /// What creating the current schema directly gives.
@@ -79,7 +84,13 @@ async fn save_migrate_reset_delete() {
 
     run(name, &dir, "save").await.unwrap();
     let saved = dir.join("migrations/0000");
-    for file in ["schema.json", "up.sql", "down.sql"] {
+    for file in [
+        "schema.json",
+        "up.postgres.sql",
+        "down.postgres.sql",
+        "up.sqlite.sql",
+        "down.sqlite.sql",
+    ] {
         assert!(saved.join(file).is_file(), "{file} was not saved");
     }
     let schema: Schema =
@@ -134,7 +145,7 @@ async fn migrate_from_an_older_schema() {
     old.tables[0].columns.retain(|c| c.name != "label");
     old.tables.push(Table {
         name: "removed".into(),
-        columns: vec![Column::new("id", ColumnType::new("INTEGER"))],
+        columns: vec![Column::new("id", ColumnType::new(Type::Integer))],
         primary_key: vec!["id".into()],
     });
     let first = dir.join("migrations/0000");
@@ -144,18 +155,19 @@ async fn migrate_from_an_older_schema() {
         serde_json::to_string(&old).unwrap(),
     )
     .unwrap();
-    fs::write(first.join("up.sql"), old.create()).unwrap();
+    fs::write(first.join(up()), old.create(common::dialect())).unwrap();
     run(name, &dir, "migrate").await.unwrap();
     db.batch_execute(r#"INSERT INTO "boxes" ("kind") VALUES ('small')"#)
         .await
         .unwrap();
 
     run(name, &dir, "save").await.unwrap();
-    let up = fs::read_to_string(dir.join("migrations/0001/up.sql")).unwrap();
-    assert!(
-        up.contains(r#"ALTER TABLE "boxes" ADD COLUMN "label" TEXT;"#),
-        "{up}"
-    );
+    let up = fs::read_to_string(dir.join("migrations/0001").join(up())).unwrap();
+    let label = match common::dialect() {
+        Dialect::Postgres => r#"ALTER TABLE "boxes" ADD COLUMN "label" TEXT;"#,
+        Dialect::Sqlite => r#"ALTER TABLE "__ergol_new_boxes" RENAME TO "boxes";"#,
+    };
+    assert!(up.contains(label), "{up}");
     assert!(up.contains(r#"DROP TABLE "removed";"#), "{up}");
 
     run(name, &dir, "migrate").await.unwrap();
@@ -181,22 +193,18 @@ async fn failed_migrations_are_rolled_back() {
     )
     .unwrap();
     fs::write(
-        broken.join("up.sql"),
+        broken.join(up()),
         "CREATE TABLE half (id INTEGER);\nTHIS IS NOT SQL;",
     )
     .unwrap();
 
     assert!(run(name, &dir, "migrate").await.is_err());
     assert_eq!(applied(&db).await, [0]);
-    let half: Option<String> = db
-        .query_one("SELECT to_regclass('half')::text", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(half, None, "the failed migration left a table");
+    let half = tables(&db).await.columns.iter().any(|c| c.0 == "half");
+    assert!(!half, "the failed migration left a table");
 
     // Fixed, it applies.
-    fs::write(broken.join("up.sql"), "CREATE TABLE half (id INTEGER);").unwrap();
+    fs::write(broken.join(up()), "CREATE TABLE half (id INTEGER);").unwrap();
     run(name, &dir, "migrate").await.unwrap();
     assert_eq!(applied(&db).await, [0, 1]);
 }

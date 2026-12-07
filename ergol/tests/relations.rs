@@ -2,17 +2,17 @@
 
 mod common;
 
+use ergol::Connection;
 use ergol::prelude::*;
-use ergol::tokio_postgres::Client;
 use ergol::{Error, ManyToOne};
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Role {
     Member,
     Admin,
 }
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Level {
     Low,
     High,
@@ -71,7 +71,7 @@ pub struct Club {
 }
 
 /// The boss, then ann, bob and cid, who report to the boss.
-async fn people(name: &str) -> (Client, Vec<Person>) {
+async fn people(name: &str) -> (Connection, Vec<Person>) {
     let db = common::db(name).await;
     let boss = Person::create("boss", None, None)
         .save(&db)
@@ -213,9 +213,8 @@ async fn one_to_one() -> Result<(), Error> {
     );
 
     // At most one passport per person.
-    assert!(matches!(
-        Passport::create(ann, "X2").save(&db).await,
-        Err(Error::Postgres(_))
+    assert!(common::database_error(
+        &Passport::create(ann, "X2").save(&db).await
     ));
 
     ann.passport().set_number("X3").execute(&db).await?;

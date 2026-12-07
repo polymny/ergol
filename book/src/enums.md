@@ -1,12 +1,12 @@
 # Enums
 
-An enum whose variants have no fields can be stored in a column by deriving `PgEnum`. Like any
+An enum whose variants have no fields can be stored in a column by deriving `DbEnum`. Like any
 column type, it must also implement `Clone` and `PartialEq`:
 
 ```rust
 use ergol::prelude::*;
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Role {
     Guest,
     Admin,
@@ -22,19 +22,28 @@ pub struct User {
 # fn main() {}
 ```
 
-The enum is a Postgres enum type, named after the enum in snake case, whose values are the
+With Postgres, the enum is an enum type, named after the enum in snake case, whose values are the
 variants in snake case:
 
 ```sql
 CREATE TYPE "role" AS ENUM ('guest', 'admin', 'super_admin');
 ```
 
+SQLite has no enum types: the column holds the text of the value, and a constraint refuses the
+others:
+
+```sql
+"role" TEXT CHECK ("role" IN ('guest', 'admin', 'super_admin')) NOT NULL
+```
+
+Postgres sorts the values of an enum in the order of the variants, SQLite in alphabetical order.
+
 It is used like any other column:
 
 ```rust,standalone_crate
 # use ergol::prelude::*;
 #
-# #[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+# #[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 # pub enum Role {
 #     Guest,
 #     Admin,
@@ -50,10 +59,10 @@ It is used like any other column:
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_enums CASCADE; CREATE SCHEMA book_enums; SET search_path TO book_enums").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_enums CASCADE; CREATE SCHEMA book_enums; SET search_path TO book_enums").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 User::create("thomas", Role::Admin).save(&db).await?;
 User::create("nicolas", Role::Guest).save(&db).await?;
 

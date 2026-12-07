@@ -1,6 +1,6 @@
 use ergol::prelude::*;
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Visibility {
     Public,
     Private,

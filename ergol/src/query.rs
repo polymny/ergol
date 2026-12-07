@@ -1,19 +1,34 @@
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 
-use tokio_postgres::GenericClient;
-use tokio_postgres::types::ToSql;
-
-use crate::entity::select_list;
-use crate::{Entity, Error, Executor, SqlType, Tracked};
+use crate::entity::{read, select_list};
+use crate::{Dialect, Entity, Error, Executor, SqlType, Tracked, Value};
 
 /// Quotes an SQL identifier.
 pub fn quote(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
-type Value = Box<dyn ToSql + Sync + Send>;
-type Params<'a> = Vec<&'a (dyn ToSql + Sync)>;
+/// The parameters of a query being built, in the dialect of its executor.
+struct Params {
+    dialect: Dialect,
+    values: Vec<Value>,
+}
+
+impl Params {
+    fn new(dialect: Dialect) -> Params {
+        Params {
+            dialect,
+            values: vec![],
+        }
+    }
+
+    /// Adds a parameter, and returns its placeholder.
+    fn push(&mut self, value: Value) -> String {
+        self.values.push(value);
+        self.dialect.param(self.values.len())
+    }
+}
 
 /// A column of the table of `E`, holding values of type `T`.
 ///
@@ -58,21 +73,18 @@ impl<E, T> Column<E, T> {
     }
 }
 
-impl<E, T: ToSql + Sync + Send + 'static> Column<E, T> {
+impl<E, T: SqlType> Column<E, T> {
     fn compare(self, operator: &'static str, value: impl Into<T>) -> Filter<E> {
         Filter::new(Node::Compare {
             column: self.name,
             operator,
-            value: Box::new(value.into()),
+            value: value.into().to_value(),
         })
     }
 
     /// Keeps the rows whose value is `value`. On an optional column, `None` keeps the nulls
     /// (`IS NOT DISTINCT FROM`, which unlike `=` cannot use an index).
-    pub fn eq(self, value: impl Into<T>) -> Filter<E>
-    where
-        T: SqlType,
-    {
+    pub fn eq(self, value: impl Into<T>) -> Filter<E> {
         self.compare(
             if T::column_type().nullable {
                 "IS NOT DISTINCT FROM"
@@ -85,10 +97,7 @@ impl<E, T: ToSql + Sync + Send + 'static> Column<E, T> {
 
     /// Keeps the rows whose value is not `value`. On an optional column, nulls are different
     /// from any other value (`IS DISTINCT FROM`).
-    pub fn ne(self, value: impl Into<T>) -> Filter<E>
-    where
-        T: SqlType,
-    {
+    pub fn ne(self, value: impl Into<T>) -> Filter<E> {
         self.compare(
             if T::column_type().nullable {
                 "IS DISTINCT FROM"
@@ -121,25 +130,61 @@ impl<E, T: ToSql + Sync + Send + 'static> Column<E, T> {
 
     /// Keeps the rows whose value is one of `values`.
     pub fn is_in(self, values: impl IntoIterator<Item = impl Into<T>>) -> Filter<E> {
-        let values = values.into_iter().map(Into::into).collect::<Vec<T>>();
-        Filter::new(Node::Any {
+        let values = values.into_iter().map(|v| v.into().to_value());
+        Filter::new(Node::In {
             column: self.name,
-            values: Box::new(values),
+            values: values.collect(),
         })
     }
 }
 
 impl<E> Column<E, String> {
     /// Keeps the rows whose value matches the SQL pattern `pattern` (`%` for any string, `_`
-    /// for any character).
+    /// for any character, `\` to escape them).
     pub fn like(self, pattern: impl Into<String>) -> Filter<E> {
-        self.compare("LIKE", pattern)
+        self.like_node(pattern.into(), false)
     }
 
-    /// Case insensitive `like`.
+    /// Case insensitive `like`. SQLite only ignores the case of ASCII letters.
     pub fn ilike(self, pattern: impl Into<String>) -> Filter<E> {
-        self.compare("ILIKE", pattern)
+        self.like_node(pattern.into(), true)
     }
+
+    fn like_node(self, pattern: String, insensitive: bool) -> Filter<E> {
+        Filter::new(Node::Like {
+            column: self.name,
+            pattern,
+            insensitive,
+        })
+    }
+}
+
+/// The SQLite `GLOB` pattern (case sensitive, unlike its `LIKE`) of a `LIKE` pattern.
+fn glob(pattern: &str) -> String {
+    let mut out = String::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        let literal = match c {
+            '%' => {
+                out.push('*');
+                continue;
+            }
+            '_' => {
+                out.push('?');
+                continue;
+            }
+            '\\' => match chars.next() {
+                Some(c) => c,
+                None => break,
+            },
+            c => c,
+        };
+        match literal {
+            '*' | '?' | '[' => out.extend(['[', literal, ']']),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 impl<E, T> Column<E, Option<T>> {
@@ -172,9 +217,14 @@ enum Node {
         operator: &'static str,
         value: Value,
     },
-    Any {
+    In {
         column: &'static str,
-        values: Value,
+        values: Vec<Value>,
+    },
+    Like {
+        column: &'static str,
+        pattern: String,
+        insensitive: bool,
     },
     Null {
         column: &'static str,
@@ -213,27 +263,61 @@ impl<E> std::ops::Not for Filter<E> {
 }
 
 impl<E: Entity> Filter<E> {
-    fn render<'a>(&'a self, params: &mut Params<'a>) -> String {
+    fn render(&self, params: &mut Params) -> String {
         self.node.render(E::TABLE, params)
     }
 }
 
 impl Node {
-    fn render<'a>(&'a self, table: &str, params: &mut Params<'a>) -> String {
+    fn render(&self, table: &str, params: &mut Params) -> String {
         let column = |c: &str| format!("{}.{}", quote(table), quote(c));
         match self {
             Node::Compare {
                 column: c,
                 operator,
                 value,
-            } => {
-                params.push(value.as_ref());
-                format!("{} {operator} ${}", column(c), params.len())
+            } => format!("{} {operator} {}", column(c), params.push(value.clone())),
+            Node::In { values, .. } if values.is_empty() => "FALSE".into(),
+            Node::In { column: c, values } => {
+                let values = values.iter().map(|v| params.push(v.clone()));
+                format!(
+                    "{} IN ({})",
+                    column(c),
+                    values.collect::<Vec<_>>().join(", ")
+                )
             }
-            Node::Any { column: c, values } => {
-                params.push(values.as_ref());
-                format!("{} = ANY(${})", column(c), params.len())
-            }
+            Node::Like {
+                column: c,
+                pattern,
+                insensitive,
+            } => match (params.dialect, insensitive) {
+                (Dialect::Postgres, false) => {
+                    format!(
+                        "{} LIKE {}",
+                        column(c),
+                        params.push(Value::Text(pattern.clone()))
+                    )
+                }
+                (Dialect::Postgres, true) => {
+                    format!(
+                        "{} ILIKE {}",
+                        column(c),
+                        params.push(Value::Text(pattern.clone()))
+                    )
+                }
+                (Dialect::Sqlite, false) => {
+                    format!(
+                        "{} GLOB {}",
+                        column(c),
+                        params.push(Value::Text(glob(pattern)))
+                    )
+                }
+                (Dialect::Sqlite, true) => format!(
+                    "{} LIKE {} ESCAPE '\\'",
+                    column(c),
+                    params.push(Value::Text(pattern.clone()))
+                ),
+            },
             Node::Null { column: c, negated } => {
                 format!(
                     "{} IS {}NULL",
@@ -330,7 +414,8 @@ impl<E: Entity> Many<E> {
     }
 
     /// Locks the rows read until the end of the transaction (`FOR UPDATE`): other transactions
-    /// wait to update, delete or lock them. Only useful in a transaction.
+    /// wait to update, delete or lock them. Only useful in a transaction. Ignored by SQLite, whose
+    /// transactions lock the whole database.
     pub fn for_update(mut self) -> Many<E> {
         self.lock = Some(self.lock.unwrap_or("FOR UPDATE"));
         self
@@ -351,8 +436,8 @@ impl<E: Entity> Many<E> {
     }
 
     /// The query after its `SELECT ... FROM table`, and its parameters.
-    fn tail(&self) -> (String, Params<'_>) {
-        let mut params = vec![];
+    fn tail(&self, dialect: Dialect) -> Result<(String, Params), Error> {
+        let mut params = Params::new(dialect);
         let mut sql = String::new();
         if let Some(filter) = &self.filter {
             sql.push_str(&format!(" WHERE {}", filter.render(&mut params)));
@@ -367,30 +452,28 @@ impl<E: Entity> Many<E> {
                 order.collect::<Vec<_>>().join(", ")
             ));
         }
-        if let Some(limit) = self.limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
+        match (self.limit, self.offset, dialect) {
+            (Some(limit), _, _) => sql.push_str(&format!(" LIMIT {limit}")),
+            // SQLite has no OFFSET without LIMIT.
+            (None, Some(_), Dialect::Sqlite) => sql.push_str(" LIMIT -1"),
+            _ => (),
         }
         if let Some(offset) = self.offset {
             sql.push_str(&format!(" OFFSET {offset}"));
         }
-        if let Some(lock) = self.lock {
-            sql.push_str(&format!(" {lock}"));
-        }
-        (sql, params)
+        sql.push_str(&lock(self.lock, dialect));
+        Ok((sql, params))
     }
 
     /// Fetches the matching rows.
     pub async fn execute<'db>(self, db: &'db impl Executor) -> Result<Vec<Tracked<'db, E>>, Error> {
-        let (tail, params) = self.tail();
+        let (tail, params) = self.tail(db.dialect())?;
         let query = format!(
             "SELECT {} FROM {}{tail}",
             select_list::<E>(),
             quote(E::TABLE)
         );
-        let rows = db.client().query(query.as_str(), &params).await?;
-        rows.iter()
-            .map(|row| Ok(Tracked::new(E::from_row(row, 0)?, db)))
-            .collect()
+        read(db.query(&query, params.values).await?, db)
     }
 
     /// The first matching row.
@@ -404,13 +487,14 @@ impl<E: Entity> Many<E> {
     /// The number of matching rows (ignoring the order, limit, offset and lock).
     pub async fn count(mut self, db: &impl Executor) -> Result<i64, Error> {
         (self.order, self.limit, self.offset, self.lock) = (vec![], None, None, None);
-        let (tail, params) = self.tail();
+        let (tail, params) = self.tail(db.dialect())?;
         let query = format!("SELECT COUNT(*) FROM {}{tail}", quote(E::TABLE));
-        Ok(db
-            .client()
-            .query_one(query.as_str(), &params)
-            .await?
-            .try_get(0)?)
+        let rows = db.query(&query, params.values).await?;
+        let count = rows
+            .into_iter()
+            .next()
+            .and_then(|row| row.into_iter().next());
+        count.unwrap_or(Value::Null).into_i64()
     }
 
     /// Deletes the matching rows, returning how many were deleted.
@@ -420,7 +504,7 @@ impl<E: Entity> Many<E> {
                 "cannot delete with order_by, limit or offset",
             ));
         }
-        let mut params = vec![];
+        let mut params = Params::new(db.dialect());
         let filter = self
             .filter
             .as_ref()
@@ -430,7 +514,7 @@ impl<E: Entity> Many<E> {
             quote(E::TABLE),
             filter.unwrap_or_default()
         );
-        Ok(db.client().execute(query.as_str(), &params).await?)
+        db.execute(&query, params.values).await
     }
 
     /// Starts an update of the matching rows; `execute` returns how many were updated.
@@ -553,13 +637,9 @@ pub struct Update<E> {
 
 impl<E: Entity> Update<E> {
     /// Sets `column` to `value`, replacing a previous value for the same column.
-    pub fn set<T: ToSql + Sync + Send + 'static>(
-        mut self,
-        column: Column<E, T>,
-        value: impl Into<T>,
-    ) -> Update<E> {
+    pub fn set<T: SqlType>(mut self, column: Column<E, T>, value: impl Into<T>) -> Update<E> {
         self.sets.retain(|(c, _)| *c != column.name());
-        self.sets.push((column.name(), Box::new(value.into())));
+        self.sets.push((column.name(), value.into().to_value()));
         self
     }
 
@@ -571,11 +651,14 @@ impl<E: Entity> Update<E> {
         if self.sets.is_empty() {
             return Ok(0);
         }
-        let mut params: Params = vec![];
+        let mut params = Params::new(db.dialect());
         let mut sets = vec![];
         for (column, value) in &self.sets {
-            params.push(value.as_ref());
-            sets.push(format!("{} = ${}", quote(column), params.len()));
+            sets.push(format!(
+                "{} = {}",
+                quote(column),
+                params.push(value.clone())
+            ));
         }
         let filter = self
             .filter
@@ -587,7 +670,7 @@ impl<E: Entity> Update<E> {
             sets.join(", "),
             filter.unwrap_or_default()
         );
-        match db.client().execute(query.as_str(), &params).await? {
+        match db.execute(&query, params.values).await? {
             0 if self.expect_one => Err(Error::NotFound),
             n => Ok(n),
         }
@@ -643,41 +726,51 @@ impl<'a, E: Entity, X: Executor> Rows<'a, E, X> {
             return Ok(());
         }
 
-        let rows = {
-            let mut params: Params = vec![];
-            let mut conditions = vec![];
-            if let Some(filter) = &self.select.filter {
-                conditions.push(filter.render(&mut params));
-            }
-            let key = format!("{}.{}", quote(E::TABLE), quote(E::COLUMNS[0]));
-            if let Some(last) = &self.last {
-                params.push(last);
-                conditions.push(format!("{key} > ${}", params.len()));
-            }
-            let filter = match conditions.is_empty() {
-                true => String::new(),
-                false => format!(" WHERE {}", conditions.join(" AND ")),
-            };
-            let lock = self
-                .select
-                .lock
-                .map(|lock| format!(" {lock}"))
-                .unwrap_or_default();
-            let query = format!(
-                "SELECT {} FROM {}{filter} ORDER BY {key} LIMIT {size}{lock}",
-                select_list::<E>(),
-                quote(E::TABLE)
-            );
-            self.db.client().query(query.as_str(), &params).await?
-        };
-
-        for row in &rows {
-            self.page
-                .push_back(Tracked::new(E::from_row(row, 0)?, self.db));
+        let mut params = Params::new(self.db.dialect());
+        let mut conditions = vec![];
+        if let Some(filter) = &self.select.filter {
+            conditions.push(filter.render(&mut params));
         }
+        let key = format!("{}.{}", quote(E::TABLE), quote(E::COLUMNS[0]));
+        if let Some(last) = &self.last {
+            conditions.push(format!("{key} > {}", params.push(last.to_value())));
+        }
+        let filter = match conditions.is_empty() {
+            true => String::new(),
+            false => format!(" WHERE {}", conditions.join(" AND ")),
+        };
+        let query = format!(
+            "SELECT {} FROM {}{filter} ORDER BY {key} LIMIT {size}{}",
+            select_list::<E>(),
+            quote(E::TABLE),
+            lock(self.select.lock, params.dialect),
+        );
+        let rows = read(self.db.query(&query, params.values).await?, self.db)?;
+
+        let read = rows.len() as u64;
+        self.page.extend(rows);
         self.last = self.page.back().map(|e| e.id().clone());
-        self.remaining = self.remaining.map(|r| r - rows.len() as u64);
-        self.done = (rows.len() as u64) < size;
+        self.remaining = self.remaining.map(|r| r - read);
+        self.done = read < size;
         Ok(())
+    }
+}
+
+/// The lock of a query, after a space. SQLite has no row locks, and needs none: a transaction
+/// locks the whole database from its start (see [`sqlite::Transaction`](crate::sqlite)), so the
+/// rows it reads are not locked by another one.
+fn lock(lock: Option<&'static str>, dialect: Dialect) -> String {
+    match (lock, dialect) {
+        (Some(lock), Dialect::Postgres) => format!(" {lock}"),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn glob() {
+        assert_eq!(super::glob(r"a%b_c\%\_*?[d\\"), r"a*b?c%_[*][?][[]d\");
+        assert_eq!(super::glob(r"trailing\"), "trailing");
     }
 }

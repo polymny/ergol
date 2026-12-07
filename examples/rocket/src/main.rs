@@ -48,8 +48,12 @@ fn rocket() -> _ {
         .attach(AdHoc::try_on_ignite("Reset database", |rocket| async {
             let db = Db::fetch(&rocket).unwrap().get().await.unwrap();
             let schema = Schema::current();
-            db.batch_execute(&schema.drop()).await.unwrap();
-            db.batch_execute(&schema.create()).await.unwrap();
+            db.batch_execute(&schema.drop(ergol::Dialect::Postgres))
+                .await
+                .unwrap();
+            db.batch_execute(&schema.create(ergol::Dialect::Postgres))
+                .await
+                .unwrap();
             Ok(rocket)
         }))
         .mount("/", routes![list_items, add_item])

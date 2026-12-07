@@ -1,5 +1,0 @@
-error: PgEnum can only be derived on enums
- --> tests/ui/pg_enum_on_struct.rs:4:12
-  |
-4 | pub struct Shape;
-  |            ^^^^^

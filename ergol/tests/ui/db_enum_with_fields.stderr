@@ -1,0 +1,5 @@
+error: DbEnum variants cannot have fields
+ --> tests/ui/db_enum_with_fields.rs:5:5
+  |
+5 |     Circle(f64),
+  |     ^^^^^^^^^^^

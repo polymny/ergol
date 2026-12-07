@@ -1,13 +1,8 @@
-use std::error::Error as StdError;
 use std::fmt;
-
-use bytes::BytesMut;
-use tokio_postgres::GenericClient;
-use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
 
 use crate::query::quote;
 use crate::schema::{ColumnType, Reference};
-use crate::{Entity, Error, Executor, SqlType, Tracked};
+use crate::{Entity, Error, Executor, SqlType, Tracked, Value};
 
 /// A foreign key to a `T`. Fields marked `#[many_to_one]` or `#[one_to_one]` get this type.
 pub struct Ref<T: Entity, const UNIQUE: bool> {
@@ -98,31 +93,13 @@ impl<T: Entity, const UNIQUE: bool> SqlType for Ref<T, UNIQUE> {
         };
         if UNIQUE { ty.unique() } else { ty }
     }
-}
 
-impl<T: Entity, const UNIQUE: bool> ToSql for Ref<T, UNIQUE> {
-    fn to_sql(
-        &self,
-        ty: &Type,
-        out: &mut BytesMut,
-    ) -> Result<IsNull, Box<dyn StdError + Sync + Send>> {
-        self.id.to_sql(ty, out)
+    fn to_value(&self) -> Value {
+        self.id.to_value()
     }
 
-    fn accepts(ty: &Type) -> bool {
-        <T::Id as ToSql>::accepts(ty)
-    }
-
-    to_sql_checked!();
-}
-
-impl<'a, T: Entity, const UNIQUE: bool> FromSql<'a> for Ref<T, UNIQUE> {
-    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn StdError + Sync + Send>> {
-        T::Id::from_sql(ty, raw).map(Ref::new)
-    }
-
-    fn accepts(ty: &Type) -> bool {
-        <T::Id as FromSql>::accepts(ty)
+    fn from_value(value: Value) -> Result<Self, Error> {
+        T::Id::from_value(value).map(Ref::new)
     }
 }
 
@@ -158,18 +135,15 @@ pub struct JoinTable {
 }
 
 impl JoinTable {
-    /// Links `source` to `target`; if they already are linked, updates the extra columns.
-    pub async fn link(
-        &self,
-        values: &[&(dyn ToSql + Sync)],
-        db: &impl Executor,
-    ) -> Result<(), Error> {
+    /// Links `source` to `target` (the first two values); if they already are linked, updates
+    /// the extra columns.
+    pub async fn link(&self, values: Vec<Value>, db: &impl Executor) -> Result<(), Error> {
         let columns = [self.source, self.target]
             .into_iter()
             .chain(self.extras.iter().copied());
         let columns = columns.map(quote).collect::<Vec<_>>();
         let placeholders = (1..=columns.len())
-            .map(|i| format!("${i}"))
+            .map(|i| db.dialect().param(i))
             .collect::<Vec<_>>();
         let on_conflict = match self.extras {
             [] => "DO NOTHING".to_owned(),
@@ -188,47 +162,45 @@ impl JoinTable {
             quote(self.source),
             quote(self.target),
         );
-        db.client().execute(query.as_str(), values).await?;
+        db.execute(&query, values).await?;
         Ok(())
     }
 
     /// Unlinks `source` from `target`. Returns whether they were linked.
     pub async fn unlink(
         &self,
-        source: &(dyn ToSql + Sync),
-        target: &(dyn ToSql + Sync),
+        source: Value,
+        target: Value,
         db: &impl Executor,
     ) -> Result<bool, Error> {
         let query = format!(
-            "DELETE FROM {} WHERE {} = $1 AND {} = $2",
+            "DELETE FROM {} WHERE {} = {} AND {} = {}",
             quote(self.name),
             quote(self.source),
-            quote(self.target)
+            db.dialect().param(1),
+            quote(self.target),
+            db.dialect().param(2),
         );
-        Ok(db
-            .client()
-            .execute(query.as_str(), &[source, target])
-            .await?
-            > 0)
+        Ok(db.execute(&query, vec![source, target]).await? > 0)
     }
 
     /// The rows of `E` linked to `id` through the column `from`, reached through the column `to`.
-    /// Each row holds the extra columns first, then the columns of `E`.
+    /// Each row holds the columns of `E`, then the extra columns.
     pub async fn linked<E: Entity>(
         &self,
         from: &str,
         to: &str,
-        id: &(dyn ToSql + Sync),
+        id: Value,
         db: &impl Executor,
-    ) -> Result<Vec<tokio_postgres::Row>, Error> {
+    ) -> Result<Vec<Vec<Value>>, Error> {
         let extras = self
             .extras
             .iter()
-            .map(|c| format!("{}.{}, ", quote(self.name), quote(c)));
+            .map(|c| format!(", {}.{}", quote(self.name), quote(c)));
         let query = format!(
-            "SELECT {}{} FROM {} JOIN {} ON {}.{} = {}.{} WHERE {}.{} = $1 ORDER BY {}.{}",
-            extras.collect::<String>(),
+            "SELECT {}{} FROM {} JOIN {} ON {}.{} = {}.{} WHERE {}.{} = {} ORDER BY {}.{}",
             crate::entity::select_list::<E>(),
+            extras.collect::<String>(),
             quote(E::TABLE),
             quote(self.name),
             quote(E::TABLE),
@@ -237,9 +209,10 @@ impl JoinTable {
             quote(to),
             quote(self.name),
             quote(from),
+            db.dialect().param(1),
             quote(E::TABLE),
             quote(E::COLUMNS[0]),
         );
-        Ok(db.client().query(query.as_str(), &[id]).await?)
+        db.query(&query, vec![id]).await
     }
 }

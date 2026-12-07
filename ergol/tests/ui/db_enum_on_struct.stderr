@@ -1,0 +1,5 @@
+error: DbEnum can only be derived on enums
+ --> tests/ui/db_enum_on_struct.rs:4:12
+  |
+4 | pub struct Shape;
+  |            ^^^^^

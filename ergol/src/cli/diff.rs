@@ -1,7 +1,8 @@
 //! Computes the SQL that migrates a database from one schema to another.
 
+use crate::Dialect;
 use crate::query::quote;
-use crate::schema::{Column, ColumnType, Enum, Schema, Table};
+use crate::schema::{Column, ColumnType, Enum, Schema, Table, Type};
 
 /// The SQL to apply a migration (`up`) and to revert it (`down`).
 #[derive(Debug, Default, PartialEq)]
@@ -51,21 +52,29 @@ fn to_sql(statements: &[String]) -> String {
         .join("\n")
 }
 
-/// The migration from the `old` schema to the `new` one.
-pub fn diff(old: &Schema, new: &Schema) -> Migration {
+/// The migration from the `old` schema to the `new` one, in `dialect`.
+///
+/// SQLite can barely alter a table: a table that changed is rebuilt (created under another name,
+/// filled from the old one, which is dropped, then renamed), with its foreign keys disabled, as
+/// `migrate` does.
+pub fn diff(old: &Schema, new: &Schema, dialect: Dialect) -> Migration {
     let mut m = Migration::default();
 
-    for e in &new.enums {
-        match old.enums.iter().find(|o| o.name == e.name) {
-            None => m.push(e.create(), e.drop()),
-            Some(o) => diff_enum(&mut m, o, e),
+    if dialect == Dialect::Postgres {
+        for e in &new.enums {
+            match old.enums.iter().find(|o| o.name == e.name) {
+                None => m.push(create(e, dialect), drop(e, dialect)),
+                Some(o) => diff_enum(&mut m, o, e),
+            }
         }
     }
 
     for t in &new.tables {
         match old.tables.iter().find(|o| o.name == t.name) {
-            None => m.push(t.create(), t.drop()),
-            Some(o) => diff_table(&mut m, o, t),
+            None => m.push(t.create(dialect), t.drop()),
+            Some(o) if dialect == Dialect::Postgres => diff_table(&mut m, o, t),
+            Some(o) if o != t => m.push(rebuild(o, t), rebuild(t, o)),
+            Some(_) => (),
         }
     }
 
@@ -75,18 +84,63 @@ pub fn diff(old: &Schema, new: &Schema) -> Migration {
         .rev()
         .filter(|t| !new.tables.iter().any(|n| n.name == t.name))
     {
-        m.push(t.drop(), t.create());
+        m.push(t.drop(), t.create(dialect));
     }
 
-    for e in old
-        .enums
-        .iter()
-        .filter(|e| !new.enums.iter().any(|n| n.name == e.name))
-    {
-        m.push(e.drop(), e.create());
+    if dialect == Dialect::Postgres {
+        for e in old
+            .enums
+            .iter()
+            .filter(|e| !new.enums.iter().any(|n| n.name == e.name))
+        {
+            m.push(drop(e, dialect), create(e, dialect));
+        }
     }
 
     m
+}
+
+fn create(e: &Enum, dialect: Dialect) -> String {
+    e.create(dialect).expect("an enum type")
+}
+
+fn drop(e: &Enum, dialect: Dialect) -> String {
+    e.drop(dialect).expect("an enum type")
+}
+
+/// Rebuilds the SQLite table `old` as `new`, keeping the values of the columns they share.
+fn rebuild(old: &Table, new: &Table) -> String {
+    let temporary = Table {
+        name: format!("__ergol_new_{}", new.name),
+        ..new.clone()
+    };
+    let (mut columns, mut values) = (vec![], vec![]);
+    for c in &new.columns {
+        let value = match old.columns.iter().any(|o| o.name == c.name) {
+            true => quote(&c.name),
+            false if c.ty.nullable || c.ty.generated => continue,
+            false => "/* TODO: value for the existing rows */".to_owned(),
+        };
+        columns.push(quote(&c.name));
+        values.push(value);
+    }
+    [
+        temporary.create(Dialect::Sqlite),
+        format!(
+            "INSERT INTO {} ({}) SELECT {} FROM {};",
+            quote(&temporary.name),
+            columns.join(", "),
+            values.join(", "),
+            quote(&old.name)
+        ),
+        old.drop(),
+        format!(
+            "ALTER TABLE {} RENAME TO {};",
+            quote(&temporary.name),
+            quote(&new.name)
+        ),
+    ]
+    .join("\n")
 }
 
 fn diff_enum(m: &mut Migration, old: &Enum, new: &Enum) {
@@ -149,14 +203,21 @@ fn diff_table(m: &mut Migration, old: &Table, new: &Table) {
 
 /// `ADD COLUMN`; a mandatory column needs a value for the rows that already exist.
 fn add_column(c: &Column) -> String {
-    let needs_default =
-        !c.ty.nullable && !c.ty.sql.contains("DEFAULT") && !c.ty.sql.contains("IDENTITY");
-    let default = if needs_default {
+    let default = if !c.ty.nullable && !c.ty.generated {
         " DEFAULT /* TODO: value for the existing rows */"
     } else {
         ""
     };
-    format!("ADD COLUMN {}{default}", c.definition())
+    format!("ADD COLUMN {}{default}", c.definition(Dialect::Postgres))
+}
+
+/// Whether two columns have the same Postgres type: the values of an enum type are migrated with
+/// the type, not with its columns.
+fn same_type(old: &Type, new: &Type) -> bool {
+    match (old, new) {
+        (Type::Enum { name: a, .. }, Type::Enum { name: b, .. }) => a == b,
+        (a, b) => a == b,
+    }
 }
 
 fn diff_column(m: &mut Migration, table: &str, column: &str, old: &ColumnType, new: &ColumnType) {
@@ -165,12 +226,12 @@ fn diff_column(m: &mut Migration, table: &str, column: &str, old: &ColumnType, n
     let unique = quote(&format!("{table}_{column}_key"));
     let foreign_key = quote(&format!("{table}_{column}_fkey"));
 
-    if base_type(&old.sql) != base_type(&new.sql) {
-        let set_type = |sql: &str| {
-            let ty = base_type(sql);
+    if !same_type(&old.ty, &new.ty) {
+        let set_type = |ty: &Type| {
+            let ty = ty.sql(Dialect::Postgres);
             alter_column(format!("TYPE {ty} USING {}::{ty}", quote(column)))
         };
-        m.push(set_type(&new.sql), set_type(&old.sql));
+        m.push(set_type(&new.ty), set_type(&old.ty));
     }
 
     if old.nullable != new.nullable {
@@ -231,24 +292,12 @@ fn diff_column(m: &mut Migration, table: &str, column: &str, old: &ColumnType, n
     }
 }
 
-/// The type without how it is generated: `BIGINT GENERATED BY DEFAULT AS IDENTITY` → `BIGINT`.
-fn base_type(sql: &str) -> &str {
-    [" GENERATED ", " DEFAULT "]
-        .iter()
-        .filter_map(|s| sql.find(s))
-        .min()
-        .map_or(sql, |i| &sql[..i])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn table(columns: Vec<Column>) -> Schema {
-        let id = Column::new(
-            "id",
-            ColumnType::new("INTEGER GENERATED BY DEFAULT AS IDENTITY"),
-        );
+        let id = Column::new("id", ColumnType::new(Type::Integer).generated());
         let columns = std::iter::once(id).chain(columns).collect();
         Schema {
             enums: vec![],
@@ -262,18 +311,20 @@ mod tests {
 
     #[test]
     fn empty_diff() {
-        let schema = table(vec![Column::new("name", ColumnType::new("TEXT"))]);
-        assert!(diff(&schema, &schema).is_empty());
+        let schema = table(vec![Column::new("name", ColumnType::new(Type::Text))]);
+        for dialect in [Dialect::Postgres, Dialect::Sqlite] {
+            assert!(diff(&schema, &schema, dialect).is_empty());
+        }
     }
 
     #[test]
     fn changed_column() {
-        let old = table(vec![Column::new("name", ColumnType::new("TEXT"))]);
+        let old = table(vec![Column::new("name", ColumnType::new(Type::Text))]);
         let new = table(vec![Column::new(
             "name",
-            ColumnType::new("BIGINT").nullable().unique(),
+            ColumnType::new(Type::BigInt).nullable().unique(),
         )]);
-        let m = diff(&old, &new);
+        let m = diff(&old, &new, Dialect::Postgres);
         assert_eq!(
             m.up,
             [
@@ -293,25 +344,68 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_rebuilds_the_table() {
+        let old = table(vec![Column::new("name", ColumnType::new(Type::Text))]);
+        let new = table(vec![
+            Column::new("age", ColumnType::new(Type::Integer)),
+            Column::new("note", ColumnType::new(Type::Text).nullable()),
+        ]);
+        let m = diff(&old, &new, Dialect::Sqlite);
+        assert_eq!(
+            m.up_sql(),
+            r#"CREATE TABLE "__ergol_new_users" (
+    "id" INTEGER NOT NULL,
+    "age" INTEGER NOT NULL,
+    "note" TEXT,
+    PRIMARY KEY ("id")
+);
+INSERT INTO "__ergol_new_users" ("id", "age") SELECT "id", /* TODO: value for the existing rows */ FROM "users";
+DROP TABLE "users";
+ALTER TABLE "__ergol_new_users" RENAME TO "users";
+"#
+        );
+        // Adding `age`, and adding `name` back.
+        assert_eq!(m.todos().count(), 2);
+        assert!(m.down[0].contains(r#"("id", "name") SELECT "id", /* TODO"#));
+    }
+
+    #[test]
     fn added_column_needs_default() {
         let old = table(vec![]);
-        let new = table(vec![Column::new("age", ColumnType::new("INTEGER"))]);
-        let m = diff(&old, &new);
+        let new = table(vec![Column::new("age", ColumnType::new(Type::Integer))]);
+        let m = diff(&old, &new, Dialect::Postgres);
         assert_eq!(m.todos().count(), 1);
         assert!(m.up[0].contains("DEFAULT /* TODO"));
     }
 
     #[test]
-    fn removed_variant_is_a_todo() {
-        let e = |variants: &[&str]| Schema {
-            enums: vec![Enum {
-                name: "gender".into(),
-                variants: variants.iter().map(|v| v.to_string()).collect(),
-            }],
-            tables: vec![],
+    fn enums() {
+        let gender = |variants: &[&str]| Enum {
+            name: "gender".into(),
+            variants: variants.iter().map(|v| v.to_string()).collect(),
         };
-        let m = diff(&e(&["a", "b"]), &e(&["a", "c"]));
+        let schema = |e: Enum| {
+            let mut s = table(vec![Column::new(
+                "gender",
+                ColumnType::new(Type::Enum {
+                    name: e.name.clone(),
+                    variants: e.variants.clone(),
+                }),
+            )]);
+            s.enums.push(e);
+            s
+        };
+        let (old, new) = (schema(gender(&["a", "b"])), schema(gender(&["a", "c"])));
+
+        // Postgres alters the type, not its columns.
+        let m = diff(&old, &new, Dialect::Postgres);
         assert_eq!(m.up[0], r#"ALTER TYPE "gender" ADD VALUE 'c';"#);
         assert!(m.up[1].starts_with("-- TODO"));
+        assert_eq!(m.up.len(), 2);
+
+        // SQLite rebuilds the tables, whose check lists the values.
+        let m = diff(&old, &new, Dialect::Sqlite);
+        assert_eq!(m.up.len(), 1);
+        assert!(m.up[0].contains(r#""gender" TEXT CHECK ("gender" IN ('a', 'c')) NOT NULL"#));
     }
 }

@@ -7,10 +7,6 @@ use syn::spanned::Spanned;
 use crate::model::{Field, ManyToMany, Model, option_inner};
 use crate::naming::{name, singular};
 
-fn to_sql() -> TokenStream {
-    quote!(dyn ergol::tokio_postgres::types::ToSql + ::core::marker::Sync)
-}
-
 fn result<T: quote::ToTokens>(ty: T) -> TokenStream {
     quote!(::core::result::Result<#ty, ergol::Error>)
 }
@@ -81,18 +77,16 @@ fn entity_impl(model: &Model) -> TokenStream {
     let id_ident = &id.ident;
     let id_ty = &id.ty;
     let id_name = name(id_ident);
-    let to_sql = to_sql();
 
     let idents = columns.iter().map(|c| &c.ident).collect::<Vec<_>>();
     let names = idents.iter().map(|i| name(i)).collect::<Vec<_>>();
-    let offsets = (1..=columns.len()).collect::<Vec<_>>();
 
     // Spanned on the field type, so that a missing trait is reported on the field.
     let changes = columns.iter().map(|Field { ident, ty, .. }| {
         let name = name(ident);
         quote_spanned! {ty.span()=>
             if self.#ident != old.#ident {
-                changes.push((#name, &self.#ident as &(#to_sql)));
+                changes.push((#name, ergol::SqlType::to_value(&self.#ident)));
             }
         }
     });
@@ -122,16 +116,16 @@ fn entity_impl(model: &Model) -> TokenStream {
             }
 
             fn from_row(
-                row: &ergol::tokio_postgres::Row,
-                offset: usize,
-            ) -> ::core::result::Result<Self, ergol::tokio_postgres::Error> {
+                row: &mut ::std::vec::IntoIter<ergol::Value>,
+            ) -> ::core::result::Result<Self, ergol::Error> {
+                // The fields are read in the order of the struct literal, that of the columns.
                 ::core::result::Result::Ok(Self {
-                    #id_ident: row.try_get(offset)?,
-                    #(#idents: row.try_get(offset + #offsets)?,)*
+                    #id_ident: ergol::__private::column(row)?,
+                    #(#idents: ergol::__private::column(row)?,)*
                 })
             }
 
-            fn changes<'a>(&'a self, old: &Self) -> ::std::vec::Vec<(&'static str, &'a (#to_sql))> {
+            fn changes(&self, old: &Self) -> ::std::vec::Vec<(&'static str, ergol::Value)> {
                 let mut changes = ::std::vec::Vec::new();
                 #(#changes)*
                 changes
@@ -297,7 +291,6 @@ fn new_struct(model: &Model) -> TokenStream {
         let docs = c.attrs.iter().filter(|a| a.path().is_ident("doc"));
         quote!(#(#docs)*)
     });
-    let to_sql = to_sql();
     let returns = result(quote!(ergol::Tracked<'db, #ident>));
 
     quote! {
@@ -309,7 +302,8 @@ fn new_struct(model: &Model) -> TokenStream {
         impl #new_ident {
             /// Inserts the row and returns it, with its primary key.
             pub async fn save<'db>(self, db: &'db impl ergol::Executor) -> #returns {
-                ergol::__private::insert::<#ident>(&[#(#names),*], &[#(&self.#idents as &(#to_sql)),*], db).await
+                let values = ::std::vec![#(ergol::SqlType::to_value(&self.#idents)),*];
+                ergol::__private::insert::<#ident>(&[#(#names),*], values, db).await
             }
         }
     }
@@ -374,7 +368,6 @@ fn many_to_many(model: &Model, m2m: &ManyToMany) -> TokenStream {
         source_column,
         target_column,
     } = m2m;
-    let to_sql = to_sql();
 
     let join = format_ident!("__ERGOL_JOIN_{}", name(field).to_uppercase());
     let extra_names = extras.iter().map(|(name, _)| name).collect::<Vec<_>>();
@@ -384,21 +377,22 @@ fn many_to_many(model: &Model, m2m: &ManyToMany) -> TokenStream {
         .collect::<Vec<_>>();
     let extra_types = extras.iter().map(|(_, ty)| ty).collect::<Vec<_>>();
     let extra_params = quote!(#(#extra_idents: #extra_types,)*);
-    let extra_values = quote!(#(&#extra_idents as &(#to_sql),)*);
+    let extra_values = quote!(#(ergol::SqlType::to_value(&#extra_idents),)*);
 
-    // The rows hold the extra columns first, then the entity; without extras, only the entity.
+    // The rows hold the entity, then the extra columns: read in this order by the tuple.
     let item = |entity: &dyn quote::ToTokens| match extras.len() {
         0 => quote!(ergol::Tracked<'db, #entity>),
         _ => quote!((ergol::Tracked<'db, #entity>, #(#extra_types),*)),
     };
     let read_row = |entity: &dyn quote::ToTokens| {
-        let count = extras.len();
-        let indices = 0..count;
         let entity =
-            quote!(ergol::Tracked::new(<#entity as ergol::Entity>::from_row(row, #count)?, db));
-        match count {
+            quote!(ergol::Tracked::new(<#entity as ergol::Entity>::from_row(&mut row)?, db));
+        let extras = extra_types
+            .iter()
+            .map(|ty| quote!(ergol::__private::column::<#ty>(&mut row)?));
+        match extras.len() {
             0 => entity,
-            _ => quote!((#entity, #(row.try_get(#indices)?),*)),
+            _ => quote!((#entity, #(#extras),*)),
         }
     };
     let (to_targets, to_sources) = (item(target), item(ident));
@@ -424,8 +418,8 @@ fn many_to_many(model: &Model, m2m: &ManyToMany) -> TokenStream {
     let removed = result(quote!(bool));
     let targets = result(quote!(::std::vec::Vec<#to_targets>));
     let sources = result(quote!(::std::vec::Vec<#to_sources>));
-    let self_id = quote!(ergol::Entity::id(self) as &(#to_sql));
-    let other_id = quote!(ergol::Entity::id(other) as &(#to_sql));
+    let self_id = quote!(ergol::SqlType::to_value(ergol::Entity::id(self)));
+    let other_id = quote!(ergol::SqlType::to_value(ergol::Entity::id(other)));
 
     quote! {
         impl #ident {
@@ -440,12 +434,15 @@ fn many_to_many(model: &Model, m2m: &ManyToMany) -> TokenStream {
             #[doc = #field_doc]
             pub async fn #field<'db>(&self, db: &'db impl ergol::Executor) -> #targets {
                 let rows = Self::#join.linked::<#target>(#source_column, #target_column, #self_id, db).await?;
-                rows.iter().map(|row| ::core::result::Result::Ok(#read_target)).collect()
+                rows.into_iter().map(|row| {
+                    let mut row = row.into_iter();
+                    ::core::result::Result::Ok(#read_target)
+                }).collect()
             }
 
             /// Links `other`, or updates the extra values if it already is linked.
             pub async fn #add(&self, other: &#target, #extra_params db: &impl ergol::Executor) -> #unit {
-                Self::#join.link(&[#self_id, #other_id, #extra_values], db).await
+                Self::#join.link(::std::vec![#self_id, #other_id, #extra_values], db).await
             }
 
             /// Unlinks `other`, returning whether it was linked.
@@ -458,12 +455,15 @@ fn many_to_many(model: &Model, m2m: &ManyToMany) -> TokenStream {
             #[doc = #reverse_doc]
             pub async fn #reverse<'db>(&self, db: &'db impl ergol::Executor) -> #sources {
                 let rows = #ident::#join.linked::<#ident>(#target_column, #source_column, #self_id, db).await?;
-                rows.iter().map(|row| ::core::result::Result::Ok(#read_source)).collect()
+                rows.into_iter().map(|row| {
+                    let mut row = row.into_iter();
+                    ::core::result::Result::Ok(#read_source)
+                }).collect()
             }
 
             /// Links `other`, or updates the extra values if it already is linked.
             pub async fn #add_reverse(&self, other: &#ident, #extra_params db: &impl ergol::Executor) -> #unit {
-                #ident::#join.link(&[#other_id, #self_id, #extra_values], db).await
+                #ident::#join.link(::std::vec![#other_id, #self_id, #extra_values], db).await
             }
 
             /// Unlinks `other`, returning whether it was linked.

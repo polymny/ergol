@@ -21,15 +21,18 @@ The struct needs named fields and no generics. Each field is a column, whose typ
 saving). `Option<T>` gives a nullable column.
 
 Supported types: `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`,
-`std::time::SystemTime`, `std::net::IpAddr`, enums deriving `PgEnum` (see
+`std::time::SystemTime`, `std::net::IpAddr`, enums deriving `DbEnum` (see
 [Enums](./enums.md)), and with features:
 
 - `chrono`: `NaiveDateTime`, `DateTime<Utc>`, `DateTime<Local>`, `DateTime<FixedOffset>`,
   `NaiveDate`, `NaiveTime`;
 - `time`: `PrimitiveDateTime`, `OffsetDateTime`, `Date`, `Time`;
 - `uuid`: `uuid::Uuid`;
-- `json`: `serde_json::Value`, and `tokio_postgres::types::Json<T>` for any serializable `T`,
-  stored as `JSONB`.
+- `json`: `serde_json::Value`, and `ergol::Json<T>` for any `T` that serde can serialize and
+  deserialize, stored as `JSONB` (as text in SQLite).
+
+To store a type of your own, implement `SqlType` for it: its column type, and how it converts to
+and from an `ergol::Value`, the values every backend knows (see [Backends](./backends.md)).
 
 ## The table
 
@@ -89,10 +92,10 @@ Nothing touches the database until the final method of a query, which takes the 
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_macro CASCADE; CREATE SCHEMA book_macro; SET search_path TO book_macro").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_macro CASCADE; CREATE SCHEMA book_macro; SET search_path TO book_macro").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 let thomas = User::create("thomas", "thomas@example.com", 28).save(&db).await?;
 User::create("nicolas", "nicolas@example.com", None).save(&db).await?;
 

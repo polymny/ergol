@@ -43,6 +43,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p ergol -p ergol_macros --all-features --locked
+      # The same database tests, on SQLite files.
+      - run: cargo test -p ergol --all-features --locked
+        env:
+          DATABASE_URL: "sqlite:"
       - run: ci/run-examples.sh
 
   msrv:
@@ -52,7 +56,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
-      # Without uuid, whose current versions need Rust 1.89.
+      # Without uuid and sqlite, whose current versions (uuid, rusqlite) need Rust 1.89.
       - run: cargo check -p ergol -p ergol_macros --lib --features cli,chrono,time,json,deadpool-postgres-0_13 --locked
 
   book:

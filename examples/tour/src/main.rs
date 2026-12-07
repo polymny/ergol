@@ -2,18 +2,19 @@
 //! what it gets.
 //!
 //! It recreates its tables in the database of `DATABASE_URL` (by default
-//! `host=localhost user=ergol password=ergol`), dropping them first:
+//! `host=localhost user=ergol password=ergol`), dropping them first. The same code runs on
+//! Postgres and SQLite:
 //!
 //! ```sh
 //! DATABASE_URL="host=localhost user=ergol password=ergol" cargo run -p tour
+//! DATABASE_URL="sqlite:tour.sqlite" cargo run -p tour
 //! ```
 
 use ergol::prelude::*;
 use ergol::schema::Schema;
-use ergol::tokio_postgres::{Client, NoTls};
-use ergol::{Error, ManyToOne};
+use ergol::{Connection, Error, ManyToOne};
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Role {
     Owner,
     Viewer,
@@ -72,14 +73,13 @@ fn step(title: &str) {
 async fn main() -> Result<(), Error> {
     let url =
         std::env::var("DATABASE_URL").unwrap_or("host=localhost user=ergol password=ergol".into());
-    let (mut db, connection) = ergol::tokio_postgres::connect(&url, NoTls).await?;
-    tokio::spawn(connection);
+    let mut db = ergol::connect(&url).await?;
 
     step("The schema, as described by the structs");
     let schema = Schema::current();
-    println!("{}", schema.create());
-    db.batch_execute(&schema.drop()).await?;
-    db.batch_execute(&schema.create()).await?;
+    println!("{}", schema.create(db.dialect()));
+    db.batch_execute(&schema.drop(db.dialect())).await?;
+    db.batch_execute(&schema.create(db.dialect())).await?;
 
     create_and_fetch(&db).await?;
     minimal_updates(&db).await?;
@@ -94,7 +94,7 @@ async fn main() -> Result<(), Error> {
     Ok(())
 }
 
-async fn create_and_fetch(db: &Client) -> Result<(), Error> {
+async fn create_and_fetch(db: &Connection) -> Result<(), Error> {
     step("Create rows, fetch them by primary key or unique column");
     let alice = User::create("alice@x.fr", "Alice", 30).save(db).await?;
     let bob = User::create("bob@x.fr", "Bob", None).save(db).await?;
@@ -110,7 +110,7 @@ async fn create_and_fetch(db: &Client) -> Result<(), Error> {
     Ok(())
 }
 
-async fn minimal_updates(db: &Client) -> Result<(), Error> {
+async fn minimal_updates(db: &Connection) -> Result<(), Error> {
     step("Minimal updates: save only sends what changed");
     let mut first = User::by_id(1).fetch(db).await?.unwrap();
     let mut second = User::by_id(1).fetch(db).await?.unwrap();
@@ -132,7 +132,7 @@ async fn minimal_updates(db: &Client) -> Result<(), Error> {
     Ok(())
 }
 
-async fn updates_without_loading(db: &Client) -> Result<(), Error> {
+async fn updates_without_loading(db: &Connection) -> Result<(), Error> {
     step("Updates and deletes without loading the rows");
     for (name, age) in [("Carol", Some(20)), ("Dave", Some(21)), ("Eve", None)] {
         User::create(format!("{}@x.fr", name.to_lowercase()), name, age)
@@ -156,7 +156,7 @@ async fn updates_without_loading(db: &Client) -> Result<(), Error> {
     Ok(())
 }
 
-async fn queries(db: &Client) -> Result<(), Error> {
+async fn queries(db: &Connection) -> Result<(), Error> {
     step("Typed queries");
     let names = |users: Vec<Tracked<User>>| {
         users
@@ -198,7 +198,7 @@ async fn queries(db: &Client) -> Result<(), Error> {
     Ok(())
 }
 
-async fn relations(db: &Client) -> Result<(), Error> {
+async fn relations(db: &Connection) -> Result<(), Error> {
     step("One to one and many to one relations");
     let alicia = User::by_id(1).fetch(db).await?.unwrap();
     let misc = Category::create("misc").save(db).await?;
@@ -231,7 +231,7 @@ async fn relations(db: &Client) -> Result<(), Error> {
     Ok(())
 }
 
-async fn many_to_many(db: &Client) -> Result<(), Error> {
+async fn many_to_many(db: &Connection) -> Result<(), Error> {
     step("Many to many relations, with an extra value");
     let ergol = Project::by_name("ergol").first(db).await?.unwrap();
     let alice = User::by_id(1).fetch(db).await?.unwrap();
@@ -254,7 +254,7 @@ async fn many_to_many(db: &Client) -> Result<(), Error> {
     Ok(())
 }
 
-async fn streams(db: &Client) -> Result<(), Error> {
+async fn streams(db: &Connection) -> Result<(), Error> {
     step("Streams: read page by page, and write on the same connection meanwhile");
     let mut users = User::select().stream(db)?.page_size(2);
     while let Some(user) = users.next().await {
@@ -266,7 +266,7 @@ async fn streams(db: &Client) -> Result<(), Error> {
     Ok(())
 }
 
-async fn transactions(db: &mut Client) -> Result<(), Error> {
+async fn transactions(db: &mut Connection) -> Result<(), Error> {
     step("Transactions and row locks");
     let tx = db.transaction().await?;
     // Locked until the end of the transaction: another one would wait to change it.

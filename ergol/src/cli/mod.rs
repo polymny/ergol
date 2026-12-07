@@ -15,9 +15,11 @@
 //! and `cargo run --bin ergol -- <command>`.
 //!
 //! Migrations are saved in `migrations/<number>/`, next to the `Cargo.toml` of the crate, as the
-//! schema they lead to (`schema.json`) and the SQL to apply and revert them (`up.sql` and
-//! `down.sql`). The database is the one of the `DATABASE_URL` variable, or the first
-//! `[default.databases.<name>] url` of `Ergol.toml` or `Rocket.toml`.
+//! schema they lead to (`schema.json`) and, for each backend enabled in ergol's features, the SQL
+//! to apply and revert them (`up.postgres.sql`, `down.postgres.sql`, `up.sqlite.sql`,
+//! `down.sqlite.sql`). The database is the one of the `DATABASE_URL` variable, or the first
+//! `[default.databases.<name>] url` of `Ergol.toml` or `Rocket.toml`: a Postgres URL, or
+//! `sqlite:<path>` (see [`connect`](crate::connect)).
 
 mod diff;
 
@@ -27,9 +29,9 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tokio_postgres::{Client, NoTls};
-
+use crate::query::quote;
 use crate::schema::Schema;
+use crate::{Connection, Dialect, Executor, SqlType, Value};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -42,6 +44,26 @@ commands:
     delete     drops every table and type of the database
     reset      delete, then migrate
     schema     prints the SQL that creates the current schema";
+
+/// The backends enabled in ergol's features, whose SQL is saved.
+fn dialects() -> Vec<Dialect> {
+    [
+        cfg!(feature = "postgres").then_some(Dialect::Postgres),
+        cfg!(feature = "sqlite").then_some(Dialect::Sqlite),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The file of the SQL that applies (`up`) or reverts (`down`) a migration in `dialect`.
+fn file(direction: &str, dialect: Dialect) -> String {
+    let backend = match dialect {
+        Dialect::Postgres => "postgres",
+        Dialect::Sqlite => "sqlite",
+    };
+    format!("{direction}.{backend}.sql")
+}
 
 /// Runs the command given on the command line, and exits on error.
 pub fn main() {
@@ -71,7 +93,12 @@ pub async fn run_in(dir: &Path, database_url: Option<&str>, args: &[String]) -> 
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["hint"] => print!("{}", pending(&migrations)?.up_sql()),
+        ["hint"] => {
+            for dialect in dialects() {
+                println!("-- {}", file("up", dialect));
+                print!("{}", pending(&migrations, dialect)?.up_sql());
+            }
+        }
         ["save"] => save(&migrations)?,
         ["migrate"] => migrate(&mut connect(&url()?).await?, &migrations).await?,
         ["delete"] => delete(&connect(&url()?).await?).await?,
@@ -80,7 +107,11 @@ pub async fn run_in(dir: &Path, database_url: Option<&str>, args: &[String]) -> 
             delete(&db).await?;
             migrate(&mut db, &migrations).await?;
         }
-        ["schema"] => println!("{}", Schema::current().create()),
+        ["schema"] => {
+            for dialect in dialects() {
+                println!("-- {dialect:?}\n{}", Schema::current().create(dialect));
+            }
+        }
         _ => return Err(USAGE.into()),
     }
     Ok(())
@@ -112,17 +143,20 @@ fn saved(migrations: &Path) -> Result<Vec<(u32, PathBuf)>> {
 }
 
 /// The migration from the last saved schema to the current one.
-fn pending(migrations: &Path) -> Result<Migration> {
+fn pending(migrations: &Path, dialect: Dialect) -> Result<Migration> {
     let last = match saved(migrations)?.last() {
         Some((_, path)) => serde_json::from_str(&fs::read_to_string(path.join("schema.json"))?)?,
         None => Schema::default(),
     };
-    Ok(diff(&last, &Schema::current()))
+    Ok(diff(&last, &Schema::current(), dialect))
 }
 
 fn save(migrations: &Path) -> Result<()> {
-    let migration = pending(migrations)?;
-    if migration.is_empty() {
+    let pending = dialects()
+        .into_iter()
+        .map(|d| Ok((d, pending(migrations, d)?)))
+        .collect::<Result<Vec<_>>>()?;
+    if pending.iter().all(|(_, m)| m.is_empty()) {
         println!("the schema has not changed since the last migration");
         return Ok(());
     }
@@ -134,50 +168,111 @@ fn save(migrations: &Path) -> Result<()> {
         dir.join("schema.json"),
         serde_json::to_string_pretty(&Schema::current())?,
     )?;
-    fs::write(dir.join("up.sql"), migration.up_sql())?;
-    fs::write(dir.join("down.sql"), migration.down_sql())?;
+    for (dialect, migration) in &pending {
+        fs::write(dir.join(file("up", *dialect)), migration.up_sql())?;
+        fs::write(dir.join(file("down", *dialect)), migration.down_sql())?;
+    }
 
     println!("saved {}", dir.display());
-    for todo in migration.todos() {
-        println!("needs editing: {todo}");
+    for (dialect, migration) in &pending {
+        for todo in migration.todos() {
+            println!("needs editing in {}: {todo}", file("up/down", *dialect));
+        }
     }
     Ok(())
 }
 
-async fn migrate(db: &mut Client, migrations: &Path) -> Result<()> {
-    db.batch_execute(
+async fn migrate(db: &mut Connection, migrations: &Path) -> Result<()> {
+    let dialect = db.dialect();
+    let applied_at = match dialect {
+        Dialect::Postgres => "TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()",
+        Dialect::Sqlite => "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
+    };
+    db.batch_execute(&format!(
         "CREATE TABLE IF NOT EXISTS ergol_migrations (
             version INTEGER PRIMARY KEY,
-            applied_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
-        )",
-    )
+            applied_at {applied_at}
+        )"
+    ))
     .await?;
-    let current: Option<i32> = db
-        .query_one("SELECT MAX(version) FROM ergol_migrations", &[])
-        .await?
-        .get(0);
+    let rows = db
+        .query("SELECT MAX(version) FROM ergol_migrations", vec![])
+        .await?;
+    let current =
+        Option::<i64>::from_value(rows.into_iter().flatten().next().unwrap_or(Value::Null))?;
 
+    // SQLite rebuilds tables, which other tables may reference: foreign keys are checked at the
+    // end of each migration instead (they cannot be disabled in a transaction).
+    if dialect == Dialect::Sqlite {
+        db.batch_execute("PRAGMA foreign_keys = OFF").await?;
+    }
+    let result = apply(db, migrations, current).await;
+    if dialect == Dialect::Sqlite {
+        db.batch_execute("PRAGMA foreign_keys = ON").await?;
+    }
+    result
+}
+
+async fn apply(db: &mut Connection, migrations: &Path, current: Option<i64>) -> Result<()> {
+    let dialect = db.dialect();
     for (version, path) in saved(migrations)? {
-        let version = version as i32;
-        if current.is_some_and(|c| version <= c) {
+        if current.is_some_and(|c| i64::from(version) <= c) {
             continue;
         }
         println!("applying {}", path.display());
-        let up = fs::read_to_string(path.join("up.sql"))?;
+        let up = path.join(file("up", dialect));
+        let up = fs::read_to_string(&up).map_err(|e| {
+            format!(
+                "cannot read {}: {e} (was it saved with the {dialect:?} backend enabled?)",
+                up.display()
+            )
+        })?;
         let transaction = db.transaction().await?;
         transaction.batch_execute(&up).await?;
         transaction
             .execute(
-                "INSERT INTO ergol_migrations (version) VALUES ($1)",
-                &[&version],
+                &format!(
+                    "INSERT INTO ergol_migrations (version) VALUES ({})",
+                    dialect.param(1)
+                ),
+                vec![Value::I32(version as i32)],
             )
             .await?;
+        if dialect == Dialect::Sqlite {
+            let violations = transaction
+                .query("PRAGMA foreign_key_check", vec![])
+                .await?;
+            if let Some(v) = violations.first() {
+                return Err(format!(
+                    "{} leaves rows referencing missing rows, the first one: {v:?}",
+                    path.display()
+                )
+                .into());
+            }
+        }
         transaction.commit().await?;
     }
     Ok(())
 }
 
-async fn delete(db: &Client) -> Result<()> {
+async fn delete(db: &Connection) -> Result<()> {
+    if db.dialect() == Dialect::Sqlite {
+        let tables = db
+            .query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                vec![],
+            )
+            .await?;
+        let mut sql = "PRAGMA foreign_keys = OFF;\n".to_owned();
+        for name in tables.into_iter().flatten() {
+            sql.push_str(&format!(
+                "DROP TABLE IF EXISTS {};\n",
+                quote(&name.into_string()?)
+            ));
+        }
+        sql.push_str("PRAGMA foreign_keys = ON;");
+        return Ok(db.batch_execute(&sql).await?);
+    }
     db.batch_execute(
         "DO $$ DECLARE r RECORD;
         BEGIN
@@ -196,14 +291,8 @@ async fn delete(db: &Client) -> Result<()> {
     Ok(())
 }
 
-async fn connect(url: &str) -> Result<Client> {
-    let (client, connection) = tokio_postgres::connect(url, NoTls).await?;
-    tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            eprintln!("connection error: {e}");
-        }
-    });
-    Ok(client)
+async fn connect(url: &str) -> Result<Connection> {
+    Ok(crate::connect(url).await?)
 }
 
 fn database_url(dir: &Path) -> Result<String> {

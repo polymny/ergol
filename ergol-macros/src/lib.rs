@@ -2,10 +2,10 @@
 
 #![warn(missing_docs)]
 
+mod db_enum;
 mod entity;
 mod model;
 mod naming;
-mod pg_enum;
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, ItemStruct, LitStr, parse_macro_input};
@@ -34,10 +34,10 @@ pub fn ergol(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Stores a fieldless enum as a Postgres enum type.
-#[proc_macro_derive(PgEnum)]
-pub fn pg_enum(input: TokenStream) -> TokenStream {
-    pg_enum::expand(parse_macro_input!(input as DeriveInput))
+/// Stores a fieldless enum: as an enum type in Postgres, as text in SQLite.
+#[proc_macro_derive(DbEnum)]
+pub fn db_enum(input: TokenStream) -> TokenStream {
+    db_enum::expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

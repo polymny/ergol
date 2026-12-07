@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs every example against the database of DATABASE_URL, which it wipes before each one.
-# The Rocket examples are started, queried, then stopped.
+# Runs every example against the database of DATABASE_URL, which it wipes before each one, then
+# those that can on SQLite. The Rocket examples are started, queried, then stopped.
 set -eu
 : "${DATABASE_URL:?set DATABASE_URL to a database the examples can wipe}"
 cd "$(dirname "$0")/.."
@@ -52,5 +52,18 @@ get 'http://127.0.0.1:8000/users?min_age=18' | grep -q '"age":29'
 kill "$server"
 wait "$server" || true
 echo "::endgroup::"
+
+# The examples that connect with `ergol::connect` run on SQLite too.
+sqlite=$(mktemp -d)
+echo "::group::tour (SQLite)"
+DATABASE_URL="sqlite:$sqlite/tour.sqlite" cargo run --quiet --locked -p tour
+echo "::endgroup::"
+
+echo "::group::basic (SQLite)"
+basic_url="sqlite:$sqlite/basic.sqlite"
+(cd examples/basic && DATABASE_URL="$basic_url" cargo run --quiet --locked --bin basic-ergol -- migrate \
+    && DATABASE_URL="$basic_url" cargo run --quiet --locked --bin basic)
+echo "::endgroup::"
+rm -r "$sqlite"
 
 echo "every example ran"

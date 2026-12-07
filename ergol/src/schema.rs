@@ -1,21 +1,22 @@
-//! A description of the database, built from the `#[ergol]` structs and `PgEnum` enums that are
-//! linked in the binary. It is what migrations are computed from.
+//! A description of the database, built from the `#[ergol]` structs and `DbEnum` enums that are
+//! linked in the binary. It is what migrations are computed from, for every backend.
 
 use serde::{Deserialize, Serialize};
 
+use crate::Dialect;
 use crate::query::quote;
 
 /// Everything the database should contain.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Schema {
-    /// The `PgEnum` enums, sorted by name.
+    /// The `DbEnum` enums, sorted by name.
     pub enums: Vec<Enum>,
     /// Sorted so that a table comes after the tables it references.
     pub tables: Vec<Table>,
 }
 
 impl Schema {
-    /// The schema of every `#[ergol]` struct and `PgEnum` enum linked in the current binary.
+    /// The schema of every `#[ergol]` struct and `DbEnum` enum linked in the current binary.
     pub fn current() -> Schema {
         let mut schema = Schema::default();
         for registration in inventory::iter::<Registration> {
@@ -31,22 +32,27 @@ impl Schema {
     }
 
     /// The SQL that creates the whole schema in an empty database.
-    pub fn create(&self) -> String {
-        let enums = self.enums.iter().map(Enum::create);
-        let tables = self.tables.iter().map(Table::create);
+    pub fn create(&self, dialect: Dialect) -> String {
+        let enums = self.enums.iter().filter_map(|e| e.create(dialect));
+        let tables = self.tables.iter().map(|t| t.create(dialect));
         enums.chain(tables).collect::<Vec<_>>().join("\n")
     }
 
     /// The SQL that drops the whole schema, if it exists, with what depends on it.
-    pub fn drop(&self) -> String {
+    pub fn drop(&self, dialect: Dialect) -> String {
+        let cascade = match dialect {
+            Dialect::Postgres => " CASCADE",
+            Dialect::Sqlite => "",
+        };
         let tables = self
             .tables
             .iter()
             .rev()
-            .map(|t| format!("DROP TABLE IF EXISTS {} CASCADE;", quote(&t.name)));
+            .map(|t| format!("DROP TABLE IF EXISTS {}{cascade};", quote(&t.name)));
         let enums = self
             .enums
             .iter()
+            .filter(|_| dialect == Dialect::Postgres)
             .map(|e| format!("DROP TYPE IF EXISTS {} CASCADE;", quote(&e.name)));
         tables.chain(enums).collect::<Vec<_>>().join("\n")
     }
@@ -54,7 +60,7 @@ impl Schema {
 
 /// A table or an enum, as registered by the generated code.
 pub enum Element {
-    /// A Postgres enum type.
+    /// An enum type.
     Enum(Enum),
     /// A table.
     Table(Table),
@@ -65,7 +71,8 @@ pub struct Registration(pub fn() -> Element);
 
 inventory::collect!(Registration);
 
-/// A Postgres enum type, from a `PgEnum` enum.
+/// An enum type, from a `DbEnum` enum: a Postgres enum type, a `TEXT` column with a `CHECK`
+/// constraint in SQLite.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Enum {
     /// The name of the type: the enum in snake case.
@@ -75,17 +82,29 @@ pub struct Enum {
 }
 
 impl Enum {
-    /// The SQL that creates the type.
-    pub fn create(&self) -> String {
-        let variants = self.variants.iter().map(|v| format!("'{v}'"));
-        let variants = variants.collect::<Vec<_>>().join(", ");
-        format!("CREATE TYPE {} AS ENUM ({variants});", quote(&self.name))
+    /// The SQL that creates the type, if the backend has enum types.
+    pub fn create(&self, dialect: Dialect) -> Option<String> {
+        (dialect == Dialect::Postgres).then(|| {
+            format!(
+                "CREATE TYPE {} AS ENUM ({});",
+                quote(&self.name),
+                literals(&self.variants)
+            )
+        })
     }
 
-    /// The SQL that drops the type.
-    pub fn drop(&self) -> String {
-        format!("DROP TYPE {};", quote(&self.name))
+    /// The SQL that drops the type, if the backend has enum types.
+    pub fn drop(&self, dialect: Dialect) -> Option<String> {
+        (dialect == Dialect::Postgres).then(|| format!("DROP TYPE {};", quote(&self.name)))
     }
+}
+
+/// `'a', 'b'`.
+fn literals(values: &[String]) -> String {
+    let values = values
+        .iter()
+        .map(|v| format!("'{}'", v.replace('\'', "''")));
+    values.collect::<Vec<_>>().join(", ")
 }
 
 /// A table, from an `#[ergol]` struct or one of its many to many fields.
@@ -101,11 +120,11 @@ pub struct Table {
 
 impl Table {
     /// The SQL that creates the table.
-    pub fn create(&self) -> String {
+    pub fn create(&self, dialect: Dialect) -> String {
         let mut lines = self
             .columns
             .iter()
-            .map(Column::definition)
+            .map(|c| c.definition(dialect))
             .collect::<Vec<_>>();
         let primary_key = self
             .primary_key
@@ -155,16 +174,115 @@ impl Column {
     }
 
     /// The column as it appears in a `CREATE TABLE` or an `ADD COLUMN`.
-    pub fn definition(&self) -> String {
-        format!("{} {}", quote(&self.name), self.ty.definition())
+    pub fn definition(&self, dialect: Dialect) -> String {
+        format!(
+            "{} {}",
+            quote(&self.name),
+            self.ty.definition(dialect, &self.name)
+        )
+    }
+}
+
+/// The type of the values of a column, whatever the backend.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Type {
+    /// `BOOLEAN`.
+    Bool,
+    /// `SMALLINT`.
+    SmallInt,
+    /// `INTEGER`.
+    Integer,
+    /// `BIGINT`.
+    BigInt,
+    /// `REAL`.
+    Real,
+    /// `DOUBLE PRECISION`.
+    Double,
+    /// `TEXT`.
+    Text,
+    /// `BYTEA`, `BLOB` in SQLite.
+    Bytes,
+    /// `TIMESTAMP`.
+    Timestamp,
+    /// `TIMESTAMP WITH TIME ZONE`.
+    TimestampTz,
+    /// `DATE`.
+    Date,
+    /// `TIME`.
+    Time,
+    /// `UUID`.
+    Uuid,
+    /// `JSONB`.
+    Json,
+    /// `INET`.
+    Inet,
+    /// An enum type, from a `DbEnum`.
+    Enum {
+        /// The name of the type.
+        name: String,
+        /// Its values.
+        variants: Vec<String>,
+    },
+}
+
+impl Type {
+    /// The name of the type in `dialect`. SQLite only has a few storage classes: every integer is
+    /// an `INTEGER` (so that an integer primary key is the rowid), and what it stores as text
+    /// (see [`Value`](crate::Value)) is a `TEXT`, so that it never converts it to a number.
+    pub fn sql(&self, dialect: Dialect) -> String {
+        use Type::*;
+        let name = match (dialect, self) {
+            (_, Bool) => "BOOLEAN",
+            (Dialect::Postgres, SmallInt) => "SMALLINT",
+            (_, SmallInt | Integer) => "INTEGER",
+            (Dialect::Postgres, BigInt) => "BIGINT",
+            (Dialect::Sqlite, BigInt) => "INTEGER",
+            (Dialect::Postgres, Double) => "DOUBLE PRECISION",
+            (_, Real | Double) => "REAL",
+            (Dialect::Postgres, Bytes) => "BYTEA",
+            (Dialect::Sqlite, Bytes) => "BLOB",
+            (Dialect::Sqlite, _) | (_, Text) => "TEXT",
+            (Dialect::Postgres, Timestamp) => "TIMESTAMP",
+            (Dialect::Postgres, TimestampTz) => "TIMESTAMP WITH TIME ZONE",
+            (Dialect::Postgres, Date) => "DATE",
+            (Dialect::Postgres, Time) => "TIME",
+            (Dialect::Postgres, Uuid) => "UUID",
+            (Dialect::Postgres, Json) => "JSONB",
+            (Dialect::Postgres, Inet) => "INET",
+            (Dialect::Postgres, Enum { name, .. }) => return quote(name),
+        };
+        name.to_owned()
+    }
+
+    /// The default of a primary key of this type that the database generates.
+    fn generated(&self, dialect: Dialect) -> &'static str {
+        match (dialect, self) {
+            (Dialect::Postgres, Type::SmallInt | Type::Integer | Type::BigInt) => {
+                " GENERATED BY DEFAULT AS IDENTITY"
+            }
+            (Dialect::Postgres, Type::Uuid) => " DEFAULT gen_random_uuid()",
+            // A version 4 UUID, with its version and variant bits.
+            (Dialect::Sqlite, Type::Uuid) => {
+                " DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || \
+                 substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + abs(random()) % 4, 1) || \
+                 substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))"
+            }
+            // An `INTEGER` primary key is the rowid, generated by SQLite.
+            _ => "",
+        }
     }
 }
 
 /// The type of a column, with its constraints.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnType {
-    /// The SQL type, with its default if it has one (`INTEGER GENERATED BY DEFAULT AS IDENTITY`).
-    pub sql: String,
+    /// The type of the values.
+    #[serde(rename = "type")]
+    pub ty: Type,
+    /// Whether the database generates the value when inserting (a primary key).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated: bool,
     /// Whether the column accepts `NULL`.
     pub nullable: bool,
     /// Whether the column has a `UNIQUE` constraint.
@@ -174,10 +292,11 @@ pub struct ColumnType {
 }
 
 impl ColumnType {
-    /// A `NOT NULL` column of type `sql`, without other constraint.
-    pub fn new(sql: impl Into<String>) -> ColumnType {
+    /// A `NOT NULL` column of type `ty`, without other constraint.
+    pub fn new(ty: Type) -> ColumnType {
         ColumnType {
-            sql: sql.into(),
+            ty,
+            generated: false,
             nullable: false,
             unique: false,
             references: None,
@@ -188,6 +307,14 @@ impl ColumnType {
     pub fn nullable(self) -> ColumnType {
         ColumnType {
             nullable: true,
+            ..self
+        }
+    }
+
+    /// The same type, generated by the database when inserting.
+    pub fn generated(self) -> ColumnType {
+        ColumnType {
+            generated: true,
             ..self
         }
     }
@@ -206,9 +333,19 @@ impl ColumnType {
         if self.nullable { "SET NULL" } else { "CASCADE" }
     }
 
-    /// The type with its constraints, as it appears after the name of the column.
-    pub fn definition(&self) -> String {
-        let mut out = self.sql.clone();
+    /// The type with its constraints, as it appears after the name of the column `column`.
+    pub fn definition(&self, dialect: Dialect, column: &str) -> String {
+        let mut out = self.ty.sql(dialect);
+        if self.generated {
+            out.push_str(self.ty.generated(dialect));
+        }
+        if let (Dialect::Sqlite, Type::Enum { variants, .. }) = (dialect, &self.ty) {
+            out.push_str(&format!(
+                " CHECK ({} IN ({}))",
+                quote(column),
+                literals(variants)
+            ));
+        }
         if !self.nullable {
             out.push_str(" NOT NULL");
         }

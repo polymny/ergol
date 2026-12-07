@@ -24,9 +24,9 @@ error[E0277]: the trait bound `i32: From<&str>` is not satisfied
 note: required by a bound in `ergol::Column::<E, T>::eq`
   --> src/query.rs
    |
-   | impl<E, T: ToSql + Sync + Send + 'static> Column<E, T> {
+   | impl<E, T: SqlType> Column<E, T> {
 ...
-   |     pub fn eq(self, value: impl Into<T>) -> Filter<E>
+   |     pub fn eq(self, value: impl Into<T>) -> Filter<E> {
    |                                 ^^^^^^^ required by this bound in `Column::<E, T>::eq`
 
 error[E0277]: the trait bound `i32: From<&str>` is not satisfied

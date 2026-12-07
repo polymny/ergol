@@ -1,8 +1,9 @@
 # ergol 2
 
-An async ORM for Postgres: `#[ergol]` on a struct gives a table, typed queries, minimal updates
-and migrations. A rewrite of ergol 0.1, whose API and bugs are described in the "What's new in
-v2" section of the README. Postgres only, on purpose for now.
+An async ORM for Postgres and SQLite: `#[ergol]` on a struct gives a table, typed queries, minimal
+updates and migrations. The same code runs on both, the backend being chosen at runtime by the URL
+(`ergol::connect`). A rewrite of ergol 0.1, whose API and bugs are described in the "What's new in
+v2" section of the README.
 
 v2 lives on the `v2` branch; v1 is still on `dev` (read it with `git show dev:<path>`, or in a
 worktree), and is only read, never changed.
@@ -18,10 +19,16 @@ worktree), and is only read, never changed.
   - `tracked.rs`: `Tracked<'db, T>`, the loaded value whose `save` sends only what changed.
   - `relation.rs`: `Ref` (`ManyToOne`, `OneToOne`), `JoinTable` for many to many.
   - `schema.rs`: the schema description (`Schema::current()`, collected with `inventory`).
-  - `types.rs`: `SqlType`, `IntoOption`. `executor.rs`: `Executor` (client, transaction, pool).
-  - `cli/`: the migration commands and `diff`.
+  - `value.rs`: `Value`, what every backend sends and reads, and the text forms SQLite stores.
+  - `types.rs`: `SqlType` (column type, conversions to and from `Value`), `IntoOption`, `Json`.
+  - `executor.rs`: `Dialect`, and `Executor` (`query`, `execute`, `batch_execute` with `Value`s),
+    which every connection, transaction and pooled connection implements.
+  - `postgres.rs`: `Value` as `ToSql`/`FromSql`, the tokio-postgres and deadpool executors.
+  - `sqlite.rs`: `sqlite::Connection` (rusqlite in a thread per connection) and `Transaction`.
+  - `connection.rs`: `connect(url)`, and `Connection`/`Transaction`, an enum of the backends.
+  - `cli/`: the migration commands and `diff`, per dialect.
 - `ergol-macros/src`: `model.rs` parses the struct, `entity.rs` generates the code,
-  `pg_enum.rs`, `naming.rs`.
+  `db_enum.rs`, `naming.rs`.
 - `examples/`: `tour` (end to end scenario), `basic`, the ported v1 examples, `rocket`,
   `rocket_api`. `ci/run-examples.sh` runs them all.
 - `book/`: the user guide (mdbook, deployed to ergol-rs.github.io from `master`). Its chapters are
@@ -40,7 +47,14 @@ These were decided on purpose; keep them unless asked otherwise.
 - Never `SELECT *`: rows are read by position, so queries list their columns. Every identifier
   goes through `quote()`, every value is a parameter.
 - The schema comes from the types (`SqlType::column_type()`), resolved by the compiler, never from
-  parsing type names.
+  parsing type names. It holds logical types (`schema::Type`), which each dialect renders.
+- Every value goes through `Value`, never through the traits of a driver: filters are built before
+  the executor, hence the backend, is known, so a value must be sendable to any backend. The
+  backends are features (`postgres`, `sqlite`), and stay additive.
+- SQLite transactions are `BEGIN IMMEDIATE`: it has no row locks, so the locks of the queries are
+  ignored there, and a transaction that loads, modifies and saves cannot fail on a concurrent one.
+- SQLite migrations rebuild every changed table (create under another name, copy, drop, rename),
+  and `migrate` disables the foreign keys meanwhile and checks them before committing.
 - `Tracked<'db, T>` borrows the connection or transaction it was loaded from, so the compiler
   refuses to use it after a commit, rollback or `ROLLBACK TO`. This lifetime is the feature, not
   a problem to work around.
@@ -61,14 +75,18 @@ These were decided on purpose; keep them unless asked otherwise.
 
 ```sh
 DATABASE_URL="host=localhost user=ergol password=ergol" cargo test --all-features
+DATABASE_URL=sqlite: cargo test --all-features
 cargo test -p ergol --test ui   # compile errors, without features
 ci/run-examples.sh              # every example, wipes DATABASE_URL
 ```
 
-- Database tests fail (not skip) without `DATABASE_URL`. Each one works in its own Postgres
-  schema `test_<name>` (`tests/common`), so they run in parallel; give a new test a unique name.
-- `tests/migrations.rs` applies each migration for real and compares the Postgres catalog with
-  creating the target schema directly; extend it for any change to `cli/diff.rs`.
+- Database tests fail (not skip) without `DATABASE_URL`, and run on its backend: run them on both.
+  Each one works in its own Postgres schema `test_<name>`, or its own SQLite file
+  (`tests/common`), so they run in parallel; give a new test a unique name. What differs between
+  the backends is tested with a `match common::dialect()`.
+- `tests/migrations.rs` applies each migration for real and compares the catalog (the SQL of the
+  tables with SQLite) with creating the target schema directly; extend it for any change to
+  `cli/diff.rs`.
 - `tests/ui` (trybuild) checks what must not compile, including every misuse of `Tracked`. The
   messages depend on the features, hence the run without them. After a change, regenerate with
   `TRYBUILD=overwrite` and read the diff of the `.stderr` files before accepting it. Avoid cases
@@ -80,8 +98,8 @@ ci/run-examples.sh              # every example, wipes DATABASE_URL
 
 - Code and comments in English; comments say why, not what. `cargo fmt`, and no clippy warnings
   (`cargo clippy --workspace --all-targets --all-features -- -D warnings`).
-- Minimal Rust version 1.88 (let chains), checked by the CI without the `uuid` feature, whose
-  current versions need 1.89.
+- Minimal Rust version 1.88 (let chains), checked by the CI without the `uuid` and `sqlite`
+  features, whose current versions (uuid, rusqlite) need 1.89.
 - `Cargo.lock` pins `pin-project-lite` to 0.2.16, a yanked version: every later one was yanked or
   younger than the 3 days minimum publish age of the maintainer's Cargo config. Update it when a
   newer one is old enough.

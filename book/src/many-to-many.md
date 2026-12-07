@@ -46,10 +46,10 @@ the other queries, they take the connection directly:
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_many_to_many CASCADE; CREATE SCHEMA book_many_to_many; SET search_path TO book_many_to_many").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_many_to_many CASCADE; CREATE SCHEMA book_many_to_many; SET search_path TO book_many_to_many").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 let thomas = User::create("thomas").save(&db).await?;
 let nicolas = User::create("nicolas").save(&db).await?;
 let first = Project::create("first project").save(&db).await?;
@@ -85,7 +85,7 @@ join table, named after their type in snake case. Here, each user has a role in 
 ```rust
 use ergol::prelude::*;
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Role {
     Admin,
     Write,
@@ -113,7 +113,7 @@ exists updates its extra values.
 ```rust,standalone_crate
 # use ergol::prelude::*;
 #
-# #[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+# #[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 # pub enum Role {
 #     Admin,
 #     Write,
@@ -135,10 +135,10 @@ exists updates its extra values.
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_extra_columns CASCADE; CREATE SCHEMA book_extra_columns; SET search_path TO book_extra_columns").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_extra_columns CASCADE; CREATE SCHEMA book_extra_columns; SET search_path TO book_extra_columns").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 let thomas = User::create("thomas").save(&db).await?;
 let nicolas = User::create("nicolas").save(&db).await?;
 let project = Project::create("ergol").save(&db).await?;

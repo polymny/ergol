@@ -1,12 +1,11 @@
-//! Transactions, savepoints and row locks.
+//! Transactions, savepoints and locks.
 
 mod common;
 
 use std::time::Duration;
 
-use ergol::Error;
 use ergol::prelude::*;
-use ergol::tokio_postgres::Client;
+use ergol::{Connection, Dialect, Error};
 
 #[ergol]
 #[derive(Debug)]
@@ -16,7 +15,7 @@ pub struct Account {
     pub balance: i32,
 }
 
-async fn accounts(name: &str) -> Client {
+async fn accounts(name: &str) -> Connection {
     let db = common::db(name).await;
     for _ in 0..3 {
         Account::create(100).save(&db).await.unwrap();
@@ -24,7 +23,7 @@ async fn accounts(name: &str) -> Client {
     db
 }
 
-async fn balance(db: &Client, id: i32) -> i32 {
+async fn balance(db: &Connection, id: i32) -> i32 {
     Account::by_id(id).fetch(db).await.unwrap().unwrap().balance
 }
 
@@ -56,7 +55,7 @@ async fn commit_and_rollback() -> Result<(), Error> {
 async fn abandoned_transactions_are_rolled_back() -> Result<(), Error> {
     let mut db = accounts("transactions_abandoned").await;
 
-    async fn fails(db: &mut Client) -> Result<(), Error> {
+    async fn fails(db: &mut Connection) -> Result<(), Error> {
         let tx = db.transaction().await?;
         Account::by_id(1).set_balance(0).execute(&tx).await?;
         Account::by_id(99).set_balance(0).execute(&tx).await?; // NotFound: `?` drops the transaction.
@@ -102,6 +101,44 @@ async fn savepoints() -> Result<(), Error> {
 
 #[tokio::test]
 async fn locks() -> Result<(), Error> {
+    match common::dialect() {
+        Dialect::Postgres => row_locks().await,
+        Dialect::Sqlite => database_lock().await,
+    }
+}
+
+/// SQLite has no row locks: a transaction locks the whole database from its start, and the locks
+/// of the queries are ignored.
+async fn database_lock() -> Result<(), Error> {
+    let name = "transactions_locks";
+    let mut db = accounts(name).await;
+    let mut other = common::connect(name).await;
+
+    let tx = db.transaction().await?;
+    assert!(Account::by_id(1).for_update().fetch(&tx).await?.is_some());
+    assert_eq!(Account::select().skip_locked().execute(&tx).await?.len(), 3);
+    assert!(Account::by_id(1).nowait().fetch(&tx).await?.is_some());
+
+    // Reading outside a transaction does not wait.
+    assert_eq!(Account::select().for_update().count(&other).await?, 3);
+
+    // Another transaction waits for the lock.
+    let waiting = async { other.transaction().await?.commit().await };
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut waiting)
+            .await
+            .is_err(),
+        "did not wait"
+    );
+    tx.commit().await?;
+    tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("still waiting")?;
+    Ok(())
+}
+
+async fn row_locks() -> Result<(), Error> {
     let name = "transactions_locks";
     let mut db = accounts(name).await;
     let other = common::connect(name).await;
@@ -110,9 +147,8 @@ async fn locks() -> Result<(), Error> {
     assert!(Account::by_id(1).for_update().fetch(&tx).await?.is_some());
 
     // NOWAIT fails at once on a locked row, and works on the others.
-    assert!(matches!(
-        Account::by_id(1).nowait().fetch(&other).await,
-        Err(Error::Postgres(_))
+    assert!(common::database_error(
+        &Account::by_id(1).nowait().fetch(&other).await
     ));
     assert!(Account::by_id(2).nowait().fetch(&other).await?.is_some());
 

@@ -2,9 +2,9 @@
 
 mod common;
 
+use ergol::Connection;
 use ergol::Error;
 use ergol::prelude::*;
-use ergol::tokio_postgres::Client;
 
 #[ergol]
 #[derive(Debug)]
@@ -18,7 +18,7 @@ pub struct Account {
     pub note: Option<String>,
 }
 
-async fn accounts(name: &str) -> Client {
+async fn accounts(name: &str) -> Connection {
     let db = common::db(name).await;
     for (email, name, credits) in [
         ("a@x", "Ann", 1),
@@ -34,7 +34,7 @@ async fn accounts(name: &str) -> Client {
     db
 }
 
-async fn credits(db: &Client) -> Vec<(i32, i32)> {
+async fn credits(db: &Connection) -> Vec<(i32, i32)> {
     let accounts = Account::select()
         .order_by(account::id.asc())
         .execute(db)

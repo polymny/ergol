@@ -31,8 +31,8 @@ methods build filters:
 |---|---|
 | `eq(value)`, `ne(value)` | `=`, `<>` (`IS NOT DISTINCT FROM`, `IS DISTINCT FROM` on an optional column) |
 | `lt`, `le`, `gt`, `ge` | `<`, `<=`, `>`, `>=` |
-| `is_in(values)` | `= ANY($1)` |
-| `like(pattern)`, `ilike(pattern)` | `LIKE`, `ILIKE`, on strings |
+| `is_in(values)` | `IN ($1, $2, ...)` |
+| `like(pattern)`, `ilike(pattern)` | `LIKE`, `ILIKE`, on strings (see below for SQLite) |
 | `is_null()`, `is_not_null()` | `IS NULL`, `IS NOT NULL`, on optional columns |
 
 Filters combine with `and`, `or` and `!`. They are typed: a filter on a `User` column can only be
@@ -40,6 +40,10 @@ used in a query on `User`, with values that convert into the type of the column.
 
 On an optional column, `eq(None)` finds the rows without value, and `ne(x)` keeps them: unlike
 `=` in SQL, `NULL` is a value like the others.
+
+A pattern has the same meaning with both backends: `%` for any string, `_` for any character, `\`
+before them to match them. SQLite's `LIKE` ignores the case, so `like` uses its `GLOB` with the
+pattern translated, and `ilike` its `LIKE`, which only ignores the case of ASCII letters.
 
 ## Sorting and pages
 
@@ -59,10 +63,10 @@ the next. `limit` and `offset` take a page of the results.
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_queries CASCADE; CREATE SCHEMA book_queries; SET search_path TO book_queries").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_queries CASCADE; CREATE SCHEMA book_queries; SET search_path TO book_queries").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 for (name, age) in [("alice", Some(30)), ("bob", Some(17)), ("carol", None), ("dave", Some(42))] {
     User::create(name, age).save(&db).await?;
 }
@@ -121,10 +125,10 @@ in primary key order, 500 rows at a time by default (`page_size` changes it):
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_streams CASCADE; CREATE SCHEMA book_streams; SET search_path TO book_streams").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_streams CASCADE; CREATE SCHEMA book_streams; SET search_path TO book_streams").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 # User::create("alice", None).save(&db).await?;
 let mut users = User::select().filter(user::age.is_null()).stream(&db)?;
 while let Some(user) = users.next().await {

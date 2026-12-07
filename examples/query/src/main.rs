@@ -37,8 +37,8 @@ async fn main() -> Result<(), Error> {
 
     // Recreate the database
     let schema = Schema::current();
-    client.batch_execute(&schema.drop()).await?;
-    client.batch_execute(&schema.create()).await?;
+    client.batch_execute(&schema.drop(ergol::Dialect::Postgres)).await?;
+    client.batch_execute(&schema.create(ergol::Dialect::Postgres)).await?;
 
     // Create users
     User::create("graydon", "graydon@example.com", 28).save(&client).await?;

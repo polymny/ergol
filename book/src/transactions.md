@@ -1,7 +1,8 @@
 # Transactions
 
-Queries run on a tokio-postgres transaction as on a connection. A transaction dropped without
-`commit` is rolled back, so an error returned with `?` cancels it.
+Queries run on a transaction as on a connection: one started by `ergol::Connection`, or by a
+connection of a backend (`tokio_postgres::Client`, `ergol::sqlite::Connection`). A transaction
+dropped without `commit` is rolled back, so an error returned with `?` cancels it.
 
 ```rust
 use ergol::prelude::*;
@@ -25,10 +26,10 @@ pub struct Account {
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (mut db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_transactions CASCADE; CREATE SCHEMA book_transactions; SET search_path TO book_transactions").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let mut db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_transactions CASCADE; CREATE SCHEMA book_transactions; SET search_path TO book_transactions").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 # let account = Account::create(100).save(&db).await?.into_inner();
 # let amount = 30;
 let tx = db.transaction().await?;
@@ -61,6 +62,10 @@ transactions wait to update, delete or lock them. Two variants do not wait:
 
 They work on `One` and `Many` queries, and on streams.
 
+SQLite has no row locks, and ignores them: its transactions take the write lock of the whole
+database as they start (`BEGIN IMMEDIATE`), so another transaction waits for them to end before
+starting. The code above is then as safe with SQLite as with Postgres.
+
 ## Tracked values and transactions
 
 A `Tracked` value remembers what it was loaded with, which is only true for the connection or
@@ -81,10 +86,10 @@ transaction it was loaded from. It borrows it, so the compiler refuses:
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (mut db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_tracked CASCADE; CREATE SCHEMA book_tracked; SET search_path TO book_tracked").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let mut db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_tracked CASCADE; CREATE SCHEMA book_tracked; SET search_path TO book_tracked").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 let tx = db.transaction().await?;
 let mut account = Account::by_id(1).fetch(&tx).await?.unwrap();
 tx.rollback().await?; // error[E0505]: cannot move out of `tx` because it is borrowed

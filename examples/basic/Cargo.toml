@@ -5,5 +5,5 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-ergol = { path = "../../ergol", features = ["cli"] }
+ergol = { path = "../../ergol", features = ["cli", "sqlite"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

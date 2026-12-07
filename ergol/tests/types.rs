@@ -6,8 +6,8 @@ use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
 use ergol::prelude::*;
-use ergol::tokio_postgres::types::Json;
-use ergol::{Error, SqlType};
+use ergol::schema::Type;
+use ergol::{Dialect, Error, Json, SqlType};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16,7 +16,7 @@ pub struct Point {
     y: f64,
 }
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Status {
     Draft,
     InReview,
@@ -24,7 +24,7 @@ pub enum Status {
 }
 
 /// An enum named after an SQL keyword.
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Order {
     First,
 }
@@ -147,13 +147,27 @@ async fn every_type_round_trips() -> Result<(), Error> {
 #[tokio::test]
 async fn enum_values_are_snake_case() -> Result<(), Error> {
     let db = common::db("types_enum_values").await;
-    let labels: Vec<String> = db
-        .query_one("SELECT array_agg(enumlabel::text ORDER BY enumsortorder) FROM pg_enum WHERE enumtypid = 'status'::regtype", &[])
-        .await?
-        .get(0);
-    assert_eq!(labels, ["draft", "in_review", "http_error"]);
-    assert_eq!(Status::column_type().sql, "\"status\"");
-    assert_eq!(Order::column_type().sql, "\"order\"");
+    let variants = ["draft", "in_review", "http_error"]
+        .map(str::to_owned)
+        .to_vec();
+    match common::dialect() {
+        Dialect::Postgres => {
+            let enums = common::catalog(&db).await.enums;
+            assert!(
+                enums.contains(&("status".to_owned(), variants.clone())),
+                "{enums:?}"
+            );
+        }
+        // A check constraint refuses the other values.
+        Dialect::Sqlite => {
+            sample().save(&db).await?;
+            let update = db.batch_execute(r#"UPDATE "everythings" SET "status" = 'other'"#);
+            assert!(common::database_error(&update.await));
+        }
+    }
+    let name = "status".to_owned();
+    assert_eq!(Status::column_type().ty, Type::Enum { name, variants });
+    assert!(matches!(Order::column_type().ty, Type::Enum { name, .. } if name == "order"));
     Ok(())
 }
 
@@ -304,11 +318,22 @@ async fn columns_are_read_whatever_their_order() -> Result<(), Error> {
 async fn unknown_enum_values_are_errors() -> Result<(), Error> {
     let db = common::db("types_unknown_enum").await;
     let e = sample().save(&db).await?;
-    // In two statements: a new enum value cannot be used in the transaction that adds it.
-    db.batch_execute(r#"ALTER TYPE "status" ADD VALUE 'archived';"#)
-        .await?;
-    db.batch_execute(r#"UPDATE "everythings" SET "status" = 'archived';"#)
-        .await?;
+    match common::dialect() {
+        Dialect::Postgres => {
+            // In two statements: a new enum value cannot be used in the transaction that adds it.
+            db.batch_execute(r#"ALTER TYPE "status" ADD VALUE 'archived';"#)
+                .await?;
+            db.batch_execute(r#"UPDATE "everythings" SET "status" = 'archived';"#)
+                .await?;
+        }
+        Dialect::Sqlite => {
+            db.batch_execute(
+                r#"PRAGMA ignore_check_constraints = ON;
+                   UPDATE "everythings" SET "status" = 'archived';"#,
+            )
+            .await?;
+        }
+    }
     let error = Everything::by_id(e.id)
         .fetch(&db)
         .await

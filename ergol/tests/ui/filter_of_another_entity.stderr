@@ -26,8 +26,8 @@ help: you might have meant to call one of the other methods; you can use the ful
 18 +     let _ = <_ as std::iter::Iterator>::filter::<_>(User::select(), post::title.eq("x"));
    |
 18 -     let _ = User::select().filter(post::title.eq("x"));
-18 +     let _ = <_ as futures_util::stream::stream::StreamExt>::filter::<_, _>(User::select(), post::title.eq("x"));
+18 +     let _ = <_ as fallible_iterator::FallibleIterator>::filter::<_>(User::select(), post::title.eq("x"));
    |
 18 -     let _ = User::select().filter(post::title.eq("x"));
-18 +     let _ = <_ as fallible_iterator::FallibleIterator>::filter::<_>(User::select(), post::title.eq("x"));
+18 +     let _ = <_ as futures_util::stream::stream::StreamExt>::filter::<_, _>(User::select(), post::title.eq("x"));
    |

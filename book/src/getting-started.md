@@ -1,8 +1,8 @@
 # Getting started
 
-Ergol is an async ORM for Postgres: annotate a struct with `#[ergol]`, and you get a table, typed
-queries, minimal updates and migrations. It runs on
-[tokio-postgres](https://crates.io/crates/tokio-postgres).
+Ergol is an async ORM for Postgres and SQLite: annotate a struct with `#[ergol]`, and you get a
+table, typed queries, minimal updates and migrations. The same code runs on both databases, chosen
+by the URL you connect to.
 
 Add it to your dependencies, with tokio:
 
@@ -11,6 +11,9 @@ Add it to your dependencies, with tokio:
 ergol = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
+
+The `postgres` feature is enabled by default; add `features = ["sqlite"]` for SQLite (see
+[Backends](./backends.md)).
 
 Then describe your table with a struct:
 
@@ -31,7 +34,8 @@ This struct is stored in the `users` table. The `#[ergol]` macro generates what 
 it: `User::create` to insert a user, `User::by_username` to find one by its unique username, and a
 `user` module whose constants (`user::age`, `user::username`…) build typed queries.
 
-Queries run on a `tokio_postgres::Client`, a transaction, or a pooled connection:
+Queries run on a connection, a transaction, or a pooled connection. `ergol::connect` opens the
+database of a URL: a Postgres one, or `sqlite:<path>` for an SQLite file.
 
 ```rust,standalone_crate
 # use ergol::prelude::*;
@@ -44,18 +48,19 @@ Queries run on a `tokio_postgres::Client`, a transaction, or a pooled connection
 #     pub age: Option<i32>,
 # }
 use ergol::schema::Schema;
-use ergol::tokio_postgres::{self, NoTls};
 
 #[tokio::main]
 async fn main() -> Result<(), ergol::Error> {
+    // `host=localhost user=ergol`, `postgres://...`, or `sqlite:app.sqlite`.
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is not set");
-    let (db, connection) = tokio_postgres::connect(&url, NoTls).await?;
-    tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_getting_started CASCADE; CREATE SCHEMA book_getting_started; SET search_path TO book_getting_started").await?;
+# let sqlite = url.starts_with("sqlite:");
+# let url = if sqlite { "sqlite::memory:".to_owned() } else { url };
+    let db = ergol::connect(&url).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_getting_started CASCADE; CREATE SCHEMA book_getting_started; SET search_path TO book_getting_started").await?; }
 
-    // Creates the tables. Fine to start with: the migrations chapter shows how to manage the
-    // schema of a real application.
-    db.batch_execute(&Schema::current().create()).await?;
+    // Creates the tables, in the SQL of the database. Fine to start with: the migrations chapter
+    // shows how to manage the schema of a real application.
+    db.batch_execute(&Schema::current().create(db.dialect())).await?;
 
     // Inserts a user. `create` takes the columns in the order of the struct, without the id,
     // which the database generates.

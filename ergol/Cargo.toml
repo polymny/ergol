@@ -10,24 +10,32 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
+default = ["postgres"]
+# The backends: at least one is needed.
+postgres = ["dep:tokio-postgres", "dep:postgres-protocol", "dep:bytes"]
+sqlite = ["dep:rusqlite"]
 # Migration commands (`ergol::cli::main`).
-cli = ["dep:tokio", "dep:toml", "dep:serde_json"]
-chrono = ["tokio-postgres/with-chrono-0_4", "dep:chrono"]
-time = ["tokio-postgres/with-time-0_3", "dep:time"]
-uuid = ["tokio-postgres/with-uuid-1", "dep:uuid"]
-json = ["tokio-postgres/with-serde_json-1", "dep:serde_json"]
+cli = ["tokio/rt-multi-thread", "dep:toml", "dep:serde_json"]
+chrono = ["dep:chrono"]
+time = ["dep:time"]
+uuid = ["dep:uuid"]
+json = ["dep:serde_json"]
 # Lets a deadpool-postgres 0.13 connection (the one rocket_db_pools 0.2 hands out) run queries.
-deadpool-postgres-0_13 = ["dep:deadpool-postgres-0_13"]
+deadpool-postgres-0_13 = ["postgres", "dep:deadpool-postgres-0_13"]
 
 [dependencies]
 ergol_macros = { path = "../ergol-macros", version = "0.2.0" }
-tokio-postgres = "0.7"
-bytes = "1.11"
 inventory = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", optional = true }
+# `sync` for the replies of the SQLite thread, `rt` to drive a Postgres connection.
+tokio = { version = "1", features = ["rt", "sync"] }
 
-tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+tokio-postgres = { version = "0.7", optional = true }
+postgres-protocol = { version = "0.6", optional = true }
+bytes = { version = "1.11", optional = true }
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+
 toml = { version = "1", optional = true }
 chrono = { version = "0.4", optional = true }
 time = { version = "0.3", optional = true }
@@ -44,6 +52,7 @@ chrono = "0.4"
 time = "0.3"
 
 # The database tests need DATABASE_URL; each one works in its own Postgres schema.
+# Each test binary runs on the database of DATABASE_URL: Postgres, or `sqlite:` for SQLite.
 [[test]]
 name = "types"
 required-features = ["chrono", "time", "uuid", "json"]

@@ -47,10 +47,10 @@ the other way round; it is optional.
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_many_to_one CASCADE; CREATE SCHEMA book_many_to_one; SET search_path TO book_many_to_one").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_many_to_one CASCADE; CREATE SCHEMA book_many_to_one; SET search_path TO book_many_to_one").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 let thomas = User::create("thomas").save(&db).await?;
 let nicolas = User::create("nicolas").save(&db).await?;
 
@@ -115,10 +115,10 @@ pub struct Profile {
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_one_to_one CASCADE; CREATE SCHEMA book_one_to_one; SET search_path TO book_one_to_one").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_one_to_one CASCADE; CREATE SCHEMA book_one_to_one; SET search_path TO book_one_to_one").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 let thomas = User::create("thomas").save(&db).await?;
 assert!(thomas.profile().fetch(&db).await?.is_none());
 
@@ -174,10 +174,10 @@ the field itself, whose `fetch` reads the referenced row.
 # #[tokio::main]
 # async fn main() -> Result<(), ergol::Error> {
 # let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
-# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
-# tokio::spawn(connection);
-# db.batch_execute("DROP SCHEMA IF EXISTS book_optional CASCADE; CREATE SCHEMA book_optional; SET search_path TO book_optional").await?;
-# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+# let sqlite = url.starts_with("sqlite:");
+# let db = ergol::connect(if sqlite { "sqlite::memory:" } else { &url }).await?;
+# if !sqlite { db.batch_execute("DROP SCHEMA IF EXISTS book_optional CASCADE; CREATE SCHEMA book_optional; SET search_path TO book_optional").await?; }
+# db.batch_execute(&ergol::schema::Schema::current().create(db.dialect())).await?;
 let rust = Category::create("rust").save(&db).await?;
 let ergol = Project::create("ergol", &rust).save(&db).await?;
 Project::create("misc", None).save(&db).await?;

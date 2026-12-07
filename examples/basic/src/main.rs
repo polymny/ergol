@@ -1,15 +1,14 @@
-//! Run the migrations first: `cargo run --bin basic-ergol -- migrate`.
+//! Run the migrations first: `cargo run --bin basic-ergol -- migrate`. The database is the one of
+//! `DATABASE_URL`, Postgres or SQLite (`sqlite:basic.sqlite`).
 
 use basic::{Post, User, Visibility, post, user};
 use ergol::prelude::*;
-use ergol::tokio_postgres::NoTls;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url =
         std::env::var("DATABASE_URL").unwrap_or("host=localhost user=ergol password=ergol".into());
-    let (db, connection) = ergol::tokio_postgres::connect(&url, NoTls).await?;
-    tokio::spawn(connection);
+    let db = ergol::connect(&url).await?;
 
     let mut thomas = User::create("thomas", Some(28)).save(&db).await?;
     let other = User::create("other", None).save(&db).await?;

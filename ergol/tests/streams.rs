@@ -4,9 +4,8 @@ mod common;
 
 use std::time::Duration;
 
-use ergol::Error;
 use ergol::prelude::*;
-use ergol::tokio_postgres::{Client, IsolationLevel};
+use ergol::{Connection, Dialect, Error};
 
 #[ergol]
 #[derive(Debug)]
@@ -16,10 +15,11 @@ pub struct Item {
     pub n: i32,
 }
 
-async fn items(name: &str, count: i32) -> Client {
+async fn items(name: &str, count: i32) -> Connection {
     let db = common::db(name).await;
     db.batch_execute(&format!(
-        r#"INSERT INTO "items" ("n") SELECT g FROM generate_series(1, {count}) g"#
+        r#"WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n < {count})
+           INSERT INTO "items" ("n") SELECT n FROM g WHERE n <= {count}"#
     ))
     .await
     .unwrap();
@@ -27,7 +27,7 @@ async fn items(name: &str, count: i32) -> Client {
 }
 
 /// The ids read by streaming `many` in pages of `page_size`.
-async fn read(many: item::Many, db: &Client, page_size: u64) -> Vec<i32> {
+async fn read(many: item::Many, db: &Connection, page_size: u64) -> Vec<i32> {
     let mut rows = many.stream(db).unwrap().page_size(page_size);
     let mut ids = vec![];
     while let Some(row) = rows.next().await {
@@ -132,10 +132,16 @@ async fn sees_changes_made_while_reading() -> Result<(), Error> {
 async fn single_snapshot_in_a_repeatable_read_transaction() -> Result<(), Error> {
     let mut db = items("streams_snapshot", 10).await;
     let other = common::connect("streams_snapshot").await;
+    let Connection::Postgres(db) = &mut db else {
+        // SQLite transactions are serializable, and lock the database: nothing changes it while
+        // a transaction reads.
+        assert_eq!(common::dialect(), Dialect::Sqlite);
+        return Ok(());
+    };
 
     let tx = db
         .build_transaction()
-        .isolation_level(IsolationLevel::RepeatableRead)
+        .isolation_level(ergol::tokio_postgres::IsolationLevel::RepeatableRead)
         .start()
         .await?;
     let mut rows = Item::select().stream(&tx)?.page_size(3);

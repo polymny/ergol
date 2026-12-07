@@ -1,11 +1,11 @@
 # Migrations
 
-`Schema::current().create()` creates every table at once, which is fine to start with. Once the
+`Schema::current().create(dialect)` creates every table at once, which is fine to start with. Once the
 database holds data, the schema has to evolve with the structs: that is what migrations are for.
 
 ## Setting up
 
-The schema is built from the `#[ergol]` structs and `PgEnum` enums linked in the binary, so the
+The schema is built from the `#[ergol]` structs and `DbEnum` enums linked in the binary, so the
 migration commands run from a binary of your crate. Enable the `cli` feature:
 
 ```toml
@@ -36,7 +36,8 @@ The commands then run with `cargo run --bin ergol -- <command>`:
 | `schema` | prints the SQL that creates the current schema |
 
 The database is the one of the `DATABASE_URL` variable, or the first
-`[default.databases.<name>] url` of `Ergol.toml` or `Rocket.toml`.
+`[default.databases.<name>] url` of `Ergol.toml` or `Rocket.toml`: a Postgres URL, or
+`sqlite:<path>`.
 
 ## Saving migrations
 
@@ -54,7 +55,8 @@ pub struct User {
 ```
 
 `save` writes the first migration in `migrations/0000/`, next to the `Cargo.toml` of the crate: the
-schema it leads to (`schema.json`), the SQL that applies it (`up.sql`):
+schema it leads to (`schema.json`), and for each backend enabled in ergol's features, the SQL that
+applies it (`up.postgres.sql`, `up.sqlite.sql`):
 
 ```sql
 CREATE TABLE "users" (
@@ -65,7 +67,7 @@ CREATE TABLE "users" (
 );
 ```
 
-and the SQL that reverts it (`down.sql`):
+and the SQL that reverts it (`down.postgres.sql`, `down.sqlite.sql`):
 
 ```sql
 DROP TABLE "users";
@@ -86,7 +88,7 @@ pub struct User {
 ```
 
 `save` compares the current schema with the one of the last migration, and writes
-`migrations/0001/up.sql`:
+`migrations/0001/up.postgres.sql`:
 
 ```sql
 ALTER TABLE "users" ALTER COLUMN "email" DROP NOT NULL;
@@ -98,14 +100,34 @@ The existing users need an age: `save` lists the statements to edit by hand, her
 default value. It also lists what Postgres cannot do automatically, such as removing a value from an
 enum type.
 
+SQLite can barely alter a table: a table that changed is rebuilt instead. `up.sqlite.sql` creates
+it again under another name, copies the rows, drops the old table and renames the new one:
+
+```sql
+CREATE TABLE "__ergol_new_users" (
+    "id" INTEGER NOT NULL,
+    "username" TEXT NOT NULL UNIQUE,
+    "email" TEXT,
+    "age" INTEGER NOT NULL,
+    PRIMARY KEY ("id")
+);
+INSERT INTO "__ergol_new_users" ("id", "username", "email", "age") SELECT "id", "username", "email", /* TODO: value for the existing rows */ FROM "users";
+DROP TABLE "users";
+ALTER TABLE "__ergol_new_users" RENAME TO "users";
+```
+
+Here too, the existing users need an age.
+
 Migrations know about new and removed tables, columns and enum values, and about changes of type,
 nullability, unique constraints and references. A renamed table or column is seen as one dropped
-and one created: edit `up.sql` to rename it instead, or its data is lost.
+and one created: edit the SQL to rename it instead, or its data is lost.
 
 ## Applying migrations
 
-`migrate` applies the migrations that the database does not have yet, in order. Each one runs in a
-transaction, and is recorded as applied in the `ergol_migrations` table only if it succeeds.
+`migrate` applies the migrations that the database does not have yet, in order, with the SQL of its
+backend. Each one runs in a transaction, and is recorded as applied in the `ergol_migrations` table
+only if it succeeds. With SQLite, the foreign keys are checked at the end of each migration rather
+than after each statement, since a rebuilt table is referenced by others.
 
 `reset` drops everything and applies every migration again: handy during development, never in
 production.

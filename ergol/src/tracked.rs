@@ -2,11 +2,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 
-use tokio_postgres::GenericClient;
-use tokio_postgres::types::ToSql;
-
 use crate::query::quote;
-use crate::{Entity, Error, Executor};
+use crate::{Entity, Error, Executor, SqlType};
 
 /// An entity loaded from the database, that remembers its loaded state.
 ///
@@ -60,23 +57,26 @@ impl<'db, T: Entity> Tracked<'db, T> {
                 return Ok(());
             }
 
+            let dialect = db.dialect();
             let set = changes
                 .iter()
                 .enumerate()
-                .map(|(i, (column, _))| format!("{} = ${}", quote(column), i + 1));
+                .map(|(i, (column, _))| format!("{} = {}", quote(column), dialect.param(i + 1)));
             let query = format!(
-                "UPDATE {} SET {} WHERE {} = ${}",
+                "UPDATE {} SET {} WHERE {} = {}",
                 quote(T::TABLE),
                 set.collect::<Vec<_>>().join(", "),
                 quote(T::COLUMNS[0]),
-                changes.len() + 1,
+                dialect.param(changes.len() + 1),
             );
 
-            let mut params: Vec<&(dyn ToSql + Sync)> =
-                changes.iter().map(|(_, value)| *value).collect();
-            params.push(self.original.id());
+            let mut params = changes
+                .into_iter()
+                .map(|(_, value)| value)
+                .collect::<Vec<_>>();
+            params.push(self.original.id().to_value());
 
-            if db.client().execute(query.as_str(), &params).await? == 0 {
+            if db.execute(&query, params).await? == 0 {
                 return Err(Error::NotFound);
             }
         }

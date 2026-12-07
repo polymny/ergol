@@ -2,11 +2,10 @@
 
 mod common;
 
-use ergol::Error;
 use ergol::prelude::*;
-use ergol::tokio_postgres::Client;
+use ergol::{Connection, Dialect, Error};
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Cat,
     Dog,
@@ -27,7 +26,7 @@ pub struct Animal {
 
 /// Ten animals: id 1 to 10, named a0 to a9, of kinds cat, dog, bird, cat, ..., aged id (none for
 /// multiples of 4), weighing id / 2.
-async fn animals(name: &str) -> Client {
+async fn animals(name: &str) -> Connection {
     let db = common::db(name).await;
     for i in 1..=10 {
         let kind = [Kind::Cat, Kind::Dog, Kind::Bird][(i - 1) as usize % 3];
@@ -81,6 +80,9 @@ async fn comparisons() -> Result<(), Error> {
     assert_eq!(select(animal::name.like("a1%")).await, [2]);
     assert_eq!(select(animal::name.like("A1")).await, Vec::<i32>::new());
     assert_eq!(select(animal::name.ilike("A1")).await, [2]);
+    assert_eq!(select(animal::name.like("a_")).await.len(), 10);
+    assert_eq!(select(animal::name.like(r"a\_")).await, Vec::<i32>::new());
+    assert_eq!(select(animal::name.ilike("%")).await.len(), 10);
     Ok(())
 }
 
@@ -155,11 +157,13 @@ async fn order_limit_offset_count_first() -> Result<(), Error> {
     let by_kind_then_id = Animal::select()
         .order_by(animal::kind.asc())
         .order_by(animal::id.desc());
-    // Enums sort in the order of their variants.
-    assert_eq!(
-        ids(by_kind_then_id.execute(&db).await?),
-        [10, 7, 4, 1, 8, 5, 2, 9, 6, 3]
-    );
+    // Postgres sorts enums in the order of their variants, SQLite as text.
+    let (cats, dogs, birds) = ([10, 7, 4, 1], [8, 5, 2], [9, 6, 3]);
+    let expected = match common::dialect() {
+        Dialect::Postgres => [&cats[..], &dogs, &birds].concat(),
+        Dialect::Sqlite => [&birds[..], &cats, &dogs].concat(),
+    };
+    assert_eq!(ids(by_kind_then_id.execute(&db).await?), expected);
 
     let page = Animal::select()
         .order_by(animal::weight.desc())
@@ -228,10 +232,35 @@ async fn database_errors_are_errors() -> Result<(), Error> {
     let db = animals("queries_errors").await;
     // Unique violation.
     let duplicate = Animal::create("a0", Kind::Cat, None, 0.0).save(&db).await;
-    assert!(matches!(duplicate, Err(Error::Postgres(_))));
+    assert!(common::database_error(&duplicate));
     let rename = Animal::by_id(2).set_name("a0").execute(&db).await;
-    assert!(matches!(rename, Err(Error::Postgres(_))));
+    assert!(common::database_error(&rename));
     // The connection is still usable.
     assert_eq!(Animal::select().count(&db).await?, 10);
+    Ok(())
+}
+
+#[tokio::test]
+async fn like_patterns() -> Result<(), Error> {
+    let db = common::db("queries_like").await;
+    for name in ["x[*]?", "xa", "X%"] {
+        Animal::create(name, Kind::Cat, None, 0.0).save(&db).await?;
+    }
+    let names = |filter| async {
+        let animals = Animal::select()
+            .filter(filter)
+            .order_by(animal::id.asc())
+            .execute(&db)
+            .await
+            .unwrap();
+        animals.iter().map(|a| a.name.clone()).collect::<Vec<_>>()
+    };
+    // The characters special to SQLite's GLOB are not special in a LIKE pattern.
+    assert_eq!(names(animal::name.like("x[*]?")).await, ["x[*]?"]);
+    assert_eq!(names(animal::name.like("x%")).await, ["x[*]?", "xa"]);
+    assert_eq!(names(animal::name.like(r"X\%")).await, ["X%"]);
+    assert_eq!(names(animal::name.like(r"X\a")).await, Vec::<String>::new());
+    assert_eq!(names(animal::name.ilike("x%")).await.len(), 3);
+    assert_eq!(names(animal::name.ilike(r"x\%")).await, ["X%"]);
     Ok(())
 }

@@ -1,47 +1,49 @@
-use tokio_postgres::{Client, GenericClient, Transaction};
+use std::future::Future;
 
-/// Anything that can run queries: a client, a transaction, or a pooled connection.
+use crate::{Error, Value};
+
+/// The SQL dialect of a backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dialect {
+    /// Postgres.
+    Postgres,
+    /// SQLite.
+    Sqlite,
+}
+
+impl Dialect {
+    /// The placeholder of the parameter number `n`, counted from 1.
+    pub(crate) fn param(self, n: usize) -> String {
+        match self {
+            Dialect::Postgres => format!("${n}"),
+            Dialect::Sqlite => format!("?{n}"),
+        }
+    }
+}
+
+/// Anything that can run queries: a connection, a transaction, or a pooled connection, of any
+/// backend.
 ///
-/// `GenericClient` is sealed by tokio-postgres, so connection wrappers from pools cannot implement
-/// it; they implement this trait instead.
+/// The queries ergol builds go through it; it can also run yours, with the placeholders of its
+/// [`dialect`](Executor::dialect) (`$1` for Postgres, `?1` for SQLite).
 pub trait Executor: Sync {
-    /// The tokio-postgres client the queries are sent to.
-    type Client: GenericClient + Sync;
+    /// The dialect of the backend.
+    fn dialect(&self) -> Dialect;
 
-    /// The client to send the queries to.
-    fn client(&self) -> &Self::Client;
-}
+    /// Runs a query and returns its rows.
+    fn query(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> impl Future<Output = Result<Vec<Vec<Value>>, Error>> + Send;
 
-impl Executor for Client {
-    type Client = Client;
+    /// Runs a statement and returns how many rows it changed.
+    fn execute(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> impl Future<Output = Result<u64, Error>> + Send;
 
-    fn client(&self) -> &Client {
-        self
-    }
-}
-
-impl Executor for Transaction<'_> {
-    type Client = Self;
-
-    fn client(&self) -> &Self {
-        self
-    }
-}
-
-#[cfg(feature = "deadpool-postgres-0_13")]
-impl Executor for deadpool_postgres_0_13::Object {
-    type Client = Client;
-
-    fn client(&self) -> &Client {
-        self
-    }
-}
-
-#[cfg(feature = "deadpool-postgres-0_13")]
-impl<'a> Executor for deadpool_postgres_0_13::Transaction<'a> {
-    type Client = Transaction<'a>;
-
-    fn client(&self) -> &Transaction<'a> {
-        self
-    }
+    /// Runs statements separated by semicolons, without parameters.
+    fn batch_execute(&self, sql: &str) -> impl Future<Output = Result<(), Error>> + Send;
 }

@@ -1,14 +1,15 @@
-//! The schema described by ergol is the one Postgres creates, and migrations computed by `diff`
-//! really migrate: applying `up` to the old schema gives the new one, and `down` gives the old
-//! one back.
+//! The schema described by ergol is the one the database creates, and migrations computed by
+//! `diff` really migrate: applying `up` to the old schema gives the new one, and `down` gives the
+//! old one back.
 
 mod common;
 
 use ergol::cli::diff;
 use ergol::prelude::*;
-use ergol::schema::{Column, ColumnType, Enum, Reference, Schema, Table};
+use ergol::schema::{Column, ColumnType, Enum, Reference, Schema, Table, Type};
+use ergol::{Dialect, Value};
 
-#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(DbEnum, Debug, Clone, Copy, PartialEq)]
 pub enum Color {
     Red,
     Green,
@@ -43,27 +44,23 @@ pub struct Thing {
 #[tokio::test]
 async fn described_schema_is_created_schema() {
     let db = common::db("migrations_described").await;
+    let dialect = common::dialect();
     let schema = Schema::current();
     let catalog = common::catalog(&db).await;
 
     let mut expected = vec![];
     for table in &schema.tables {
         for column in &table.columns {
-            // Let Postgres canonicalize the type names (INTEGER → integer).
-            let base = column
-                .ty
-                .sql
-                .split(" GENERATED ")
-                .next()
-                .unwrap()
-                .split(" DEFAULT ")
-                .next()
-                .unwrap();
-            let ty: String = db
-                .query_one("SELECT format_type(to_regtype($1), NULL)", &[&base])
-                .await
-                .unwrap()
-                .get(0);
+            let ty = column.ty.ty.sql(dialect);
+            let ty = match dialect {
+                // Let Postgres canonicalize the type names (INTEGER → integer).
+                Dialect::Postgres => {
+                    let sql = "SELECT format_type(to_regtype($1), NULL)";
+                    let rows = db.query(sql, vec![Value::Text(ty)]).await.unwrap();
+                    rows[0][0].clone().into_string().unwrap()
+                }
+                Dialect::Sqlite => ty,
+            };
             expected.push((
                 table.name.clone(),
                 column.name.clone(),
@@ -85,37 +82,53 @@ async fn described_schema_is_created_schema() {
         .iter()
         .map(|(t, c)| format!("{t}: {c}"))
         .collect::<Vec<_>>();
-    for expected in [
-        "owners: PRIMARY KEY (id)",
-        "owners: UNIQUE (email)",
-        "things: FOREIGN KEY (owner) REFERENCES owners(id) ON DELETE CASCADE",
-        "things: FOREIGN KEY (fan) REFERENCES owners(id) ON DELETE SET NULL",
-        "things: UNIQUE (fan)",
-        "things_tags: PRIMARY KEY (thing_id, tag_id)",
-        "things_tags: FOREIGN KEY (thing_id) REFERENCES things(id) ON DELETE CASCADE",
-        "things_tags: FOREIGN KEY (tag_id) REFERENCES owners(id) ON DELETE CASCADE",
-    ] {
+    let expected = match dialect {
+        Dialect::Postgres => [
+            "owners: PRIMARY KEY (id)",
+            "owners: UNIQUE (email)",
+            "things: FOREIGN KEY (owner) REFERENCES owners(id) ON DELETE CASCADE",
+            "things: FOREIGN KEY (fan) REFERENCES owners(id) ON DELETE SET NULL",
+            "things: UNIQUE (fan)",
+            "things_tags: PRIMARY KEY (thing_id, tag_id)",
+            "things_tags: FOREIGN KEY (thing_id) REFERENCES things(id) ON DELETE CASCADE",
+            "things_tags: FOREIGN KEY (tag_id) REFERENCES owners(id) ON DELETE CASCADE",
+        ],
+        // The SQL of the tables, which hold their constraints.
+        Dialect::Sqlite => [
+            r#""email" TEXT NOT NULL UNIQUE"#,
+            r#"PRIMARY KEY ("id")"#,
+            r#""owner" TEXT NOT NULL REFERENCES "owners" ("id") ON DELETE CASCADE"#,
+            r#""fan" TEXT UNIQUE REFERENCES "owners" ("id") ON DELETE SET NULL"#,
+            r#""color" TEXT CHECK ("color" IN ('red', 'green')) NOT NULL"#,
+            r#""maybe_color" TEXT CHECK ("maybe_color" IN ('red', 'green')),"#,
+            r#"PRIMARY KEY ("thing_id", "tag_id")"#,
+            r#""tag_id" TEXT NOT NULL REFERENCES "owners" ("id") ON DELETE CASCADE"#,
+        ],
+    };
+    for expected in expected {
         assert!(
-            constraints.contains(&expected.to_owned()),
+            constraints.iter().any(|c| c.contains(expected)),
             "missing {expected} in {constraints:#?}"
         );
     }
-    assert_eq!(
-        catalog.enums,
-        [(
-            "color".to_owned(),
-            vec!["red".to_owned(), "green".to_owned()]
-        )]
-    );
+    if dialect == Dialect::Postgres {
+        assert_eq!(
+            catalog.enums,
+            [(
+                "color".to_owned(),
+                vec!["red".to_owned(), "green".to_owned()]
+            )]
+        );
+    }
 
     // Drop removes everything.
-    db.batch_execute(&schema.drop()).await.unwrap();
+    db.batch_execute(&schema.drop(dialect)).await.unwrap();
     let catalog = common::catalog(&db).await;
     assert!(catalog.columns.is_empty() && catalog.enums.is_empty());
 }
 
-fn column(name: &str, sql: &str) -> Column {
-    Column::new(name, ColumnType::new(sql))
+fn column(name: &str, ty: Type) -> Column {
+    Column::new(name, ColumnType::new(ty))
 }
 
 fn reference(name: &str, table: &str) -> Column {
@@ -127,13 +140,13 @@ fn reference(name: &str, table: &str) -> Column {
         name,
         ColumnType {
             references: Some(reference),
-            ..ColumnType::new("INTEGER")
+            ..ColumnType::new(Type::Integer)
         },
     )
 }
 
 fn table(name: &str, columns: Vec<Column>) -> Table {
-    let id = column("id", "INTEGER GENERATED BY DEFAULT AS IDENTITY");
+    let id = Column::new("id", ColumnType::new(Type::Integer).generated());
     Table {
         name: name.into(),
         columns: std::iter::once(id).chain(columns).collect(),
@@ -155,24 +168,47 @@ fn color(variants: &[&str]) -> Enum {
     }
 }
 
+fn color_column(e: &Enum) -> Column {
+    column(
+        "color",
+        Type::Enum {
+            name: e.name.clone(),
+            variants: e.variants.clone(),
+        },
+    )
+}
+
+/// Runs a migration as `migrate` does: SQLite rebuilds tables with its foreign keys disabled.
+async fn run(db: &impl Executor, sql: &str) -> Result<(), ergol::Error> {
+    match common::dialect() {
+        Dialect::Postgres => db.batch_execute(sql).await,
+        Dialect::Sqlite => {
+            let sql = format!("PRAGMA foreign_keys = OFF;\n{sql}\nPRAGMA foreign_keys = ON;");
+            db.batch_execute(&sql).await
+        }
+    }
+}
+
 /// Applies the migration from `old` to `new` on a database holding `old`, checks that it then
 /// holds what creating `new` directly gives, then reverts it and checks that it holds `old` again.
 async fn check(name: &str, old: &Schema, new: &Schema) {
+    let dialect = common::dialect();
     let migrated = common::empty_db(&format!("{name}_migrated")).await;
     let direct = common::empty_db(&format!("{name}_direct")).await;
-    migrated.batch_execute(&old.create()).await.unwrap();
-    direct.batch_execute(&new.create()).await.unwrap();
+    migrated.batch_execute(&old.create(dialect)).await.unwrap();
+    direct.batch_execute(&new.create(dialect)).await.unwrap();
     let old_catalog = common::catalog(&migrated).await;
     let new_catalog = common::catalog(&direct).await;
 
-    let migration = diff(old, new);
-    // The tables are empty: mandatory columns need no default for existing rows.
-    let todo_default = " DEFAULT /* TODO: value for the existing rows */";
-    let up = migration.up_sql().replace(todo_default, "");
-    let down = migration.down_sql().replace(todo_default, "");
+    let migration = diff(old, new, dialect);
+    // The tables are empty: mandatory columns need no value for existing rows.
+    let todo = |sql: String| {
+        sql.replace(" DEFAULT /* TODO: value for the existing rows */", "")
+            .replace("/* TODO: value for the existing rows */", "NULL")
+    };
+    let (up, down) = (todo(migration.up_sql()), todo(migration.down_sql()));
 
-    migrated
-        .batch_execute(&up)
+    run(&migrated, &up)
         .await
         .unwrap_or_else(|e| panic!("up failed: {e}\n{up}"));
     assert_eq!(
@@ -180,8 +216,7 @@ async fn check(name: &str, old: &Schema, new: &Schema) {
         new_catalog,
         "after up:\n{up}"
     );
-    migrated
-        .batch_execute(&down)
+    run(&migrated, &down)
         .await
         .unwrap_or_else(|e| panic!("down failed: {e}\n{down}"));
     assert_eq!(
@@ -191,23 +226,24 @@ async fn check(name: &str, old: &Schema, new: &Schema) {
     );
 
     // Migrating to the same schema does nothing.
-    assert!(diff(new, new).is_empty());
+    assert!(diff(new, new, dialect).is_empty());
 }
 
 #[tokio::test]
 async fn from_nothing() {
+    let red = color(&["red"]);
     let new = schema(
-        vec![color(&["red"])],
+        vec![red.clone()],
         vec![
             table(
                 "posts",
-                vec![column("title", "TEXT"), reference("author", "users")],
+                vec![column("title", Type::Text), reference("author", "users")],
             ),
             table(
                 "users",
                 vec![
-                    Column::new("name", ColumnType::new("TEXT").unique()),
-                    column("color", "\"color\""),
+                    Column::new("name", ColumnType::new(Type::Text).unique()),
+                    color_column(&red),
                 ],
             ),
         ],
@@ -221,7 +257,7 @@ async fn added_and_dropped_columns() {
         vec![],
         vec![table(
             "users",
-            vec![column("name", "TEXT"), column("old", "TEXT")],
+            vec![column("name", Type::Text), column("old", Type::Text)],
         )],
     );
     let new = schema(
@@ -229,9 +265,9 @@ async fn added_and_dropped_columns() {
         vec![table(
             "users",
             vec![
-                column("name", "TEXT"),
-                Column::new("nickname", ColumnType::new("TEXT").nullable()),
-                column("age", "INTEGER"),
+                column("name", Type::Text),
+                Column::new("nickname", ColumnType::new(Type::Text).nullable()),
+                column("age", Type::Integer),
             ],
         )],
     );
@@ -245,10 +281,10 @@ async fn changed_columns() {
         vec![table(
             "users",
             vec![
-                column("count", "INTEGER"),
-                column("code", "TEXT"),
-                Column::new("email", ColumnType::new("TEXT").unique()),
-                column("note", "TEXT"),
+                column("count", Type::Integer),
+                column("code", Type::Text),
+                Column::new("email", ColumnType::new(Type::Text).unique()),
+                column("note", Type::Text),
             ],
         )],
     );
@@ -257,10 +293,10 @@ async fn changed_columns() {
         vec![table(
             "users",
             vec![
-                column("count", "BIGINT"),
-                Column::new("code", ColumnType::new("INTEGER").nullable().unique()),
-                column("email", "TEXT"),
-                Column::new("note", ColumnType::new("TEXT").nullable()),
+                column("count", Type::BigInt),
+                Column::new("code", ColumnType::new(Type::Integer).nullable().unique()),
+                column("email", Type::Text),
+                Column::new("note", ColumnType::new(Type::Text).nullable()),
             ],
         )],
     );
@@ -280,7 +316,7 @@ async fn changed_references() {
                 "users",
                 vec![
                     reference("team", "teams"),
-                    column("group", "INTEGER"),
+                    column("group", Type::Integer),
                     reference("boss", "teams"),
                 ],
             ),
@@ -311,7 +347,7 @@ async fn changed_references() {
 
 #[tokio::test]
 async fn added_and_dropped_tables() {
-    let users = || table("users", vec![column("name", "TEXT")]);
+    let users = || table("users", vec![column("name", Type::Text)]);
     let old = schema(
         vec![],
         vec![
@@ -342,21 +378,31 @@ async fn added_and_dropped_tables() {
 
 #[tokio::test]
 async fn enums() {
+    let colors = color(&["red", "green"]);
     let old = schema(vec![], vec![table("users", vec![])]);
     let new = schema(
-        vec![color(&["red", "green"])],
-        vec![table("users", vec![column("color", "\"color\"")])],
+        vec![colors.clone()],
+        vec![table("users", vec![color_column(&colors)])],
     );
     check("migrations_enums", &old, &new).await;
 
-    // A new value can be added; it cannot be removed, so `down` only says so.
-    let db = common::empty_db("migrations_enum_values").await;
-    let old = schema(vec![color(&["red"])], vec![]);
-    let new = schema(vec![color(&["red", "blue"])], vec![]);
-    db.batch_execute(&old.create()).await.unwrap();
-    let migration = diff(&old, &new);
-    db.batch_execute(&migration.up_sql()).await.unwrap();
-    assert_eq!(common::catalog(&db).await.enums[0].1, ["red", "blue"]);
-    assert_eq!(migration.todos().count(), 1);
-    db.batch_execute(&migration.down_sql()).await.unwrap();
+    let (red, blue) = (color(&["red"]), color(&["red", "blue"]));
+    let users = |e: &Enum| schema(vec![e.clone()], vec![table("users", vec![color_column(e)])]);
+    match common::dialect() {
+        // A new value can be added; it cannot be removed, so `down` only says so.
+        Dialect::Postgres => {
+            let db = common::empty_db("migrations_enum_values").await;
+            let (old, new) = (users(&red), users(&blue));
+            db.batch_execute(&old.create(Dialect::Postgres))
+                .await
+                .unwrap();
+            let migration = diff(&old, &new, Dialect::Postgres);
+            db.batch_execute(&migration.up_sql()).await.unwrap();
+            assert_eq!(common::catalog(&db).await.enums[0].1, ["red", "blue"]);
+            assert_eq!(migration.todos().count(), 1);
+            db.batch_execute(&migration.down_sql()).await.unwrap();
+        }
+        // The tables using the enum are rebuilt with their new check.
+        Dialect::Sqlite => check("migrations_enum_values", &users(&red), &users(&blue)).await,
+    }
 }

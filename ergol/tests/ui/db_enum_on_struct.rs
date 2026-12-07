@@ -1,6 +1,6 @@
 use ergol::prelude::*;
 
-#[derive(PgEnum, Debug)]
+#[derive(DbEnum, Debug)]
 pub struct Shape;
 
 fn main() {}

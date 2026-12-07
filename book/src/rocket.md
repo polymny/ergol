@@ -1,6 +1,6 @@
 # Using ergol with Rocket
 
-Ergol works with [Rocket](https://rocket.rs) 0.5 through
+Ergol works with [Rocket](https://rocket.rs) 0.5 and Postgres through
 [rocket_db_pools](https://crates.io/crates/rocket_db_pools) and its deadpool-postgres pool. The
 `deadpool-postgres-0_13` feature lets ergol run queries on the connections it hands out:
 

@@ -1,8 +1,8 @@
 use ergol::Error;
+use ergol::Json;
 use ergol::prelude::*;
 use ergol::schema::Schema;
 use ergol::tokio_postgres::NoTls;
-use ergol::tokio_postgres::types::Json;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +29,7 @@ pub struct User {
     pub json: Json<Data>,
 }
 
-#[derive(PgEnum, Copy, Clone, Debug, PartialEq)]
+#[derive(DbEnum, Copy, Clone, Debug, PartialEq)]
 pub enum Gender {
     Male,
     Female,
@@ -61,8 +61,8 @@ async fn main() -> Result<(), Error> {
 
     // Recreate the database
     let schema = Schema::current();
-    client.batch_execute(&schema.drop()).await?;
-    client.batch_execute(&schema.create()).await?;
+    client.batch_execute(&schema.drop(ergol::Dialect::Postgres)).await?;
+    client.batch_execute(&schema.create(ergol::Dialect::Postgres)).await?;
 
     // Create users
     User::create("graydon", "graydon@example.com", None, Gender::Male, Data::new()).save(&client).await?;
