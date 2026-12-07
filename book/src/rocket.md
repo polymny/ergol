@@ -1,23 +1,29 @@
-# Using ergol with rocket
+# Using ergol with Rocket
 
-You can integrate ergol with [rocket](https://crates.io/crates/rocket)!
-
-**Note:** ergol supports only rocket 0.5, which is not published on crates.io
-yet. If you wish to use ergol with rocket, you must use ergol git version
-instead of the crates.io version, in order to be able to use the `with-rocket`
-feature. The dependency in your `Cargo.toml` will look like this:
+Ergol works with [Rocket](https://rocket.rs) 0.5 through
+[rocket_db_pools](https://crates.io/crates/rocket_db_pools) and its deadpool-postgres pool. The
+`deadpool-postgres-0_13` feature lets ergol run queries on the connections it hands out:
 
 ```toml
-ergol = { git = "https://github.com/polymny/ergol", rev = "v0.1.0", features = ["with-rocket"] }
+[dependencies]
+ergol = { version = "0.2", features = ["deadpool-postgres-0_13"] }
+rocket = "0.5"
+rocket_db_pools = { version = "0.2", features = ["deadpool_postgres"] }
 ```
 
-There is a little bit of boilerplate, but once everything is set up, you can
-use ergol in your routes!
+The pool is configured in `Rocket.toml`:
 
-```rust
-# extern crate ergol;
+```toml
+[default.databases.db]
+url = "host=localhost user=ergol password=ergol"
+```
+
+A handler receives a `Connection<Db>`, and passes `&*db` to the queries:
+
+```rust,ignore
 {{#include ../../examples/rocket/src/main.rs}}
 ```
 
-See [the example](https://github.com/polymny/ergol/blob/dev/example/src/rocket.rs)
-for more details.
+The values loaded from a connection borrow it, so they cannot be returned from a handler: return
+the value itself, with `into_inner`. The `rocket_api` example is a JSON API built this way, with
+migrations.

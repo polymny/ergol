@@ -1,0 +1,10 @@
+[package]
+name = "tour"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+ergol = { path = "../../ergol", features = ["uuid"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+uuid = "1"

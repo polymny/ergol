@@ -1,0 +1,5 @@
+error: the join table would have two `user_id` columns, rename the field
+ --> tests/ui/many_to_many_same_columns.rs:8:9
+  |
+8 |     pub users: User,
+  |         ^^^^^

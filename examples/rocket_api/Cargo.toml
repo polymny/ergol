@@ -1,0 +1,11 @@
+[package]
+name = "rocket-api"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+ergol = { path = "../../ergol", features = ["cli", "deadpool-postgres-0_13"] }
+rocket = { version = "0.5.1", features = ["json"] }
+rocket_db_pools = { version = "0.2", features = ["deadpool_postgres"] }
+serde = { version = "1", features = ["derive"] }

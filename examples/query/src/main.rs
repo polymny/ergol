@@ -1,6 +1,7 @@
+use ergol::Error;
 use ergol::prelude::*;
-use ergol::tokio;
-use ergol::tokio_postgres::{Error, NoTls};
+use ergol::schema::Schema;
+use ergol::tokio_postgres::NoTls;
 
 #[rustfmt::skip]
 #[ergol]
@@ -22,7 +23,7 @@ pub struct Project {
 #[rustfmt::skip]
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let (client, connection) = ergol::connect(
+    let (client, connection) = ergol::tokio_postgres::connect(
         "host=localhost user=ergol password=ergol",
         NoTls,
     )
@@ -34,13 +35,10 @@ async fn main() -> Result<(), Error> {
         }
     });
 
-    // Try to delete the database
-    User::drop_table().execute(&client).await.ok();
-    Project::drop_table().execute(&client).await.ok();
-
-    // Create the tables
-    User::create_table().execute(&client).await?;
-    Project::create_table().execute(&client).await?;
+    // Recreate the database
+    let schema = Schema::current();
+    client.batch_execute(&schema.drop()).await?;
+    client.batch_execute(&schema.create()).await?;
 
     // Create users
     User::create("graydon", "graydon@example.com", 28).save(&client).await?;
@@ -48,8 +46,8 @@ async fn main() -> Result<(), Error> {
     User::create("nico", "nico@example.com", 28).save(&client).await?;
     User::create("tforgione", "thomas@forgione.fr", 28).save(&client).await?;
 
-    let tforgione = User::get_by_username("tforgione", &client).await?.unwrap();
-    User::get_by_username("graydon", &client).await?.unwrap();
+    let tforgione = User::by_username("tforgione").fetch(&client).await?.unwrap();
+    User::by_username("graydon").fetch(&client).await?.unwrap();
 
     Project::create("My first project", &tforgione).save(&client).await?;
     Project::create("My second project", &tforgione).save(&client).await?;
@@ -57,8 +55,8 @@ async fn main() -> Result<(), Error> {
 
     // Select users
     let users = User::select()
-        .filter(user::age::eq(28))
-        .order_by(user::age::ascend())
+        .filter(user::age.eq(28))
+        .order_by(user::age.asc())
         .limit(1)
         .offset(1)
         .execute(&client)
@@ -69,8 +67,8 @@ async fn main() -> Result<(), Error> {
     }
 
     let users = User::select()
-        .filter(user::email::like("graydon@example.com").and(user::age::gt(18)).or(user::age::lt(5)))
-        .order_by(user::age::ascend())
+        .filter(user::email.like("graydon@example.com").and(user::age.gt(18)).or(user::age.lt(5)))
+        .order_by(user::age.asc())
         .execute(&client)
         .await?;
 

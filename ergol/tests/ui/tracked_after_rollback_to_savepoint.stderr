@@ -1,0 +1,23 @@
+error[E0505]: cannot move out of `savepoint` because it is borrowed
+  --> tests/ui/tracked_after_rollback_to_savepoint.rs:18:5
+   |
+15 |     let savepoint = tx.savepoint("s").await?;
+   |         --------- binding `savepoint` declared here
+16 |     let mut user = User::by_id(1).fetch(&savepoint).await?.unwrap();
+   |                                         ---------- borrow of `savepoint` occurs here
+17 |     user.save(&savepoint).await?;
+18 |     savepoint.rollback().await?;
+   |     ^^^^^^^^^ move out of `savepoint` occurs here
+19 |     user.save(&tx).await?;
+   |     ---- borrow later used here
+
+error[E0502]: cannot borrow `tx` as immutable because it is also borrowed as mutable
+  --> tests/ui/tracked_after_rollback_to_savepoint.rs:19:15
+   |
+15 |     let savepoint = tx.savepoint("s").await?;
+   |                     -- mutable borrow occurs here
+...
+19 |     user.save(&tx).await?;
+   |          ---- ^^^ immutable borrow occurs here
+   |          |
+   |          mutable borrow later used by call

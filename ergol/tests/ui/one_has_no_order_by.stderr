@@ -1,0 +1,8 @@
+error[E0599]: no method named `order_by` found for struct `user::One` in the current scope
+  --> tests/ui/one_has_no_order_by.rs:10:28
+   |
+ 3 | #[ergol]
+   | -------- method `order_by` not found for this struct
+...
+10 |     let _ = User::by_id(1).order_by(user::id.asc());
+   |                            ^^^^^^^^ method not found in `user::One`

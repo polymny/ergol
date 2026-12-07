@@ -1,0 +1,5 @@
+error: #[ergol] structs need named fields
+ --> tests/ui/tuple_struct.rs:4:12
+  |
+4 | pub struct User(i32, String);
+  |            ^^^^

@@ -1,9 +1,12 @@
 # Summary
 
 - [Getting started](./getting-started.md)
-- [Ergol macro](./ergol-macro.md)
-  - [Enums in ergol](./enums.md)
+- [The ergol macro](./ergol-macro.md)
+  - [Queries](./queries.md)
+  - [Saving changes](./saving.md)
+  - [Enums](./enums.md)
   - [One-to-one and many-to-one relationships](./one-to-one-and-many-to-one.md)
   - [Many-to-many relationships](./many-to-many.md)
-  - [Using ergol with rocket](./rocket.md)
+- [Transactions](./transactions.md)
+- [Using ergol with Rocket](./rocket.md)
 - [Migrations](./migrations.md)

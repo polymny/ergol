@@ -1,0 +1,5 @@
+error: expected attribute arguments in parentheses: #[one_to_one(...)]
+  --> tests/ui/one_to_one_without_reverse.rs:13:7
+   |
+13 |     #[one_to_one]
+   |       ^^^^^^^^^^

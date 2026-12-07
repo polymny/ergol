@@ -1,0 +1,9 @@
+error[E0502]: cannot borrow `*db` as mutable because it is also borrowed as immutable
+  --> tests/ui/tracked_transaction_while_alive.rs:15:14
+   |
+14 |     let mut user = User::by_id(1).fetch(&*db).await?.unwrap();
+   |                                         ---- immutable borrow occurs here
+15 |     let tx = db.transaction().await?;
+   |              ^^^^^^^^^^^^^^^^ mutable borrow occurs here
+16 |     user.save(&tx).await?;
+   |     ---- immutable borrow later used here

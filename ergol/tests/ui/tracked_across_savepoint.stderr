@@ -1,0 +1,9 @@
+error[E0502]: cannot borrow `tx` as mutable because it is also borrowed as immutable
+  --> tests/ui/tracked_across_savepoint.rs:16:21
+   |
+15 |     let mut user = User::by_id(1).fetch(&tx).await?.unwrap();
+   |                                         --- immutable borrow occurs here
+16 |     let savepoint = tx.savepoint("s").await?;
+   |                     ^^^^^^^^^^^^^^^^^ mutable borrow occurs here
+17 |     user.save(&savepoint).await?;
+   |     ---- immutable borrow later used here

@@ -1,9 +1,13 @@
 [workspace]
-members = [
-    "ergol",
-    "proc_macro",
-    "cli",
-    "core"
-]
+resolver = "3"
+members = ["ergol", "ergol-macros", "examples/*"]
 
-exclude = ["examples"]
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+# Let chains. Some optional dependencies need more recent versions (uuid 1.29: 1.89).
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+authors = ["Thomas Forgione <thomas@forgione.fr>"]
+repository = "https://github.com/polymny/ergol"
+homepage = "https://ergol-rs.github.io"

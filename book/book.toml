@@ -1,8 +1,7 @@
 [book]
 authors = ["Thomas Forgione"]
-multilingual = false
 src = "src"
 title = "Ergol book"
 
 [rust]
-edition = "2018"
+edition = "2024"

@@ -1,0 +1,11 @@
+error[E0599]: no method named `like` found for struct `ergol::Column<User, i32>` in the current scope
+  --> tests/ui/like_on_number.rs:11:45
+   |
+11 |     let _ = User::select().filter(user::age.like("4%"));
+   |                                             ^^^^
+   |
+help: there is a method `le` with a similar name
+   |
+11 -     let _ = User::select().filter(user::age.like("4%"));
+11 +     let _ = User::select().filter(user::age.le("4%"));
+   |

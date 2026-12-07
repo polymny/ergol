@@ -1,0 +1,16 @@
+warning: unused import: `ergol::tokio_postgres::Client`
+ --> tests/ui/tracked_returned_without_connection.rs:3:5
+  |
+3 | use ergol::tokio_postgres::Client;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0515]: cannot return value referencing local variable `db`
+  --> tests/ui/tracked_returned_without_connection.rs:16:5
+   |
+16 |     Ok(User::by_id(1).fetch(&db).await?.unwrap())
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^---^^^^^^^^^^^^^^^^^^
+   |     |                       |
+   |     |                       `db` is borrowed here
+   |     returns a value referencing data owned by the current function

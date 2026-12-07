@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [master, dev]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, lints, compile errors
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # The expected compiler messages depend on the features: without features.
+      - run: cargo test -p ergol --test ui --locked
+
+  test:
+    name: Tests and examples
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ergol
+          POSTGRES_PASSWORD: ergol
+          POSTGRES_DB: ergol
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: host=localhost user=ergol password=ergol dbname=ergol
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ergol -p ergol_macros --all-features --locked
+      - run: ci/run-examples.sh
+
+  msrv:
+    name: Minimal Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      # Without uuid, whose current versions need Rust 1.89.
+      - run: cargo check -p ergol -p ergol_macros --lib --features cli,chrono,time,json,deadpool-postgres-0_13 --locked
+
+  book:
+    name: Book
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: peaceiris/actions-mdbook@v2
+        with:
+          mdbook-version: latest
+      # Its examples run as doctests of the ergol crate, in the test job.
+      - run: mdbook build book
+      - uses: peaceiris/actions-gh-pages@v4
+        if: github.ref == 'refs/heads/master'
+        with:
+          deploy_key: ${{ secrets.ACTIONS_DEPLOY_KEY }}
+          external_repository: ergol-rs/ergol-rs.github.io
+          publish_branch: main
+          publish_dir: ./book/book

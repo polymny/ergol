@@ -1,18 +1,14 @@
 # Many-to-many relationships
 
-Ergol also supports many-to-many relationships. In order to do so, you need to
-use the `#[many_to_many]` attribute:
+A many-to-many relationship is a field marked `#[many_to_many]`:
 
 ```rust
-# extern crate ergol;
 use ergol::prelude::*;
 
 #[ergol]
 pub struct User {
     #[id] pub id: i32,
     #[unique] pub username: String,
-    pub password: String,
-    pub age: i32,
 }
 
 #[ergol]
@@ -21,22 +17,26 @@ pub struct Project {
     pub name: String,
     #[many_to_many(visible_projects)] pub authorized_users: User,
 }
+# fn main() {}
 ```
 
-The same way, you will have plenty of functions that you will be able to use to
-manage your objects:
+The field is not a column of `projects`: the links are stored in a join table,
+`projects_authorized_users`, whose columns `project_id` and `authorized_user_id` reference both
+tables. The name in the attribute, `visible_projects`, is the method generated on `User` to go the
+other way round.
 
-```rust
-# extern crate tokio;
-# extern crate ergol;
+Both sides get a method to read the linked rows, one to add a link and one to remove it. Unlike
+the other queries, they take the connection directly:
+
+```rust,standalone_crate
 # use ergol::prelude::*;
+#
 # #[ergol]
 # pub struct User {
 #     #[id] pub id: i32,
 #     #[unique] pub username: String,
-#     pub password: String,
-#     pub age: i32,
 # }
+#
 # #[ergol]
 # pub struct Project {
 #     #[id] pub id: i32,
@@ -44,83 +44,58 @@ manage your objects:
 #     #[many_to_many(visible_projects)] pub authorized_users: User,
 # }
 # #[tokio::main]
-# async fn main() -> Result<(), ergol::tokio_postgres::Error> {
-#     let (db, connection) = ergol::connect(
-#         "host=localhost user=ergol password=ergol dbname=ergol",
-#         ergol::tokio_postgres::NoTls,
-#     )
-#     .await?;
-#     tokio::spawn(async move {
-#         if let Err(e) = connection.await {
-#             eprintln!("connection error: {}", e);
-#         }
-#     });
-# Project::drop_table().execute(&db).await.ok();
-# User::drop_table().execute(&db).await.ok();
-# User::create_table().execute(&db).await?;
-# Project::create_table().execute(&db).await?;
-# User::create("thomas", "pa$$w0rd", 28).save(&db).await?;
-# User::create("nicolas", "pa$$w0rd", 28).save(&db).await?;
-// Find some users in the database
-let thomas = User::get_by_username("thomas", &db).await?.unwrap();
-let nicolas = User::get_by_username("nicolas", &db).await?.unwrap();
+# async fn main() -> Result<(), ergol::Error> {
+# let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
+# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
+# tokio::spawn(connection);
+# db.batch_execute("DROP SCHEMA IF EXISTS book_many_to_many CASCADE; CREATE SCHEMA book_many_to_many; SET search_path TO book_many_to_many").await?;
+# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+let thomas = User::create("thomas").save(&db).await?;
+let nicolas = User::create("nicolas").save(&db).await?;
+let first = Project::create("first project").save(&db).await?;
+let second = Project::create("second project").save(&db).await?;
 
-// Create a project
-let first_project = Project::create("My first project").save(&db).await?;
+// Thomas can access the first project.
+first.add_authorized_user(&thomas, &db).await?;
 
-// Thomas can access this project
-first_project.add_authorized_user(&thomas, &db).await?;
+// The other way round.
+nicolas.add_visible_project(&first, &db).await?;
+thomas.add_visible_project(&second, &db).await?;
 
-// The other way round
-nicolas.add_visible_project(&first_project, &db).await?;
+// The projects a user can see, and the users of a project.
+let projects = thomas.visible_projects(&db).await?;
+assert_eq!(projects.len(), 2);
+let users = first.authorized_users(&db).await?;
+assert_eq!(users.len(), 2);
 
-// The second project can only be used by thomas
-let second_project = Project::create("My second project").save(&db).await?;
-thomas.add_visible_project(&second_project, &db).await?;
-
-// The third project can only be used by nicolas.
-let third_project = Project::create("My third project").save(&db).await?;
-third_project.add_authorized_user(&nicolas, &db).await?;
-
-// You can easily retrieve all projects available for a certain user
-let projects: Vec<Project> = thomas.visible_projects(&db).await?;
-
-// And you can easily retrieve all users that have access to a certain project
-let users: Vec<User> = first_project.authorized_users(&db).await?;
-
-// You can easily remove a user from a project
-let _: bool = first_project.remove_authorized_user(&thomas, &db).await?;
-
-// Or vice-versa
-let _: bool = nicolas.remove_visible_project(&first_project, &db).await?;
-
-// The remove functions return true if they successfully removed something.
+// Removing a link returns whether there was one.
+assert!(first.remove_authorized_user(&thomas, &db).await?);
+assert!(!nicolas.remove_visible_project(&second, &db).await?);
 # Ok(())
 # }
 ```
 
-### Extra information in a many-to-many relationship
+Deleting a user or a project deletes its links.
 
-It is possible to insert some extra information in a many to many relationship. The following
-exemple gives roles for the users for projects.
+## Extra columns
+
+A link can hold extra values: the types after the name in the attribute are extra columns of the
+join table, named after their type in snake case. Here, each user has a role in a project:
 
 ```rust
-# extern crate ergol;
 use ergol::prelude::*;
+
+#[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+pub enum Role {
+    Admin,
+    Write,
+    Read,
+}
 
 #[ergol]
 pub struct User {
     #[id] pub id: i32,
     #[unique] pub username: String,
-    pub password: String,
-    pub age: i32,
-}
-
-#[derive(PgEnum, Debug)]
-pub enum Role {
-   Admin,
-   Write,
-   Read,
 }
 
 #[ergol]
@@ -129,28 +104,28 @@ pub struct Project {
     pub name: String,
     #[many_to_many(projects, Role)] pub users: User,
 }
+# fn main() {}
 ```
 
-With these structures, the signature of generated methods change to take a role as argument,
-and to return tuples of (User, Role) or (Project, Role).
+The `add` methods then take the role, and the linked rows come with it. Adding a link that already
+exists updates its extra values.
 
-```rust
-# extern crate tokio;
-# extern crate ergol;
+```rust,standalone_crate
 # use ergol::prelude::*;
+#
+# #[derive(PgEnum, Debug, Clone, Copy, PartialEq)]
+# pub enum Role {
+#     Admin,
+#     Write,
+#     Read,
+# }
+#
 # #[ergol]
 # pub struct User {
 #     #[id] pub id: i32,
 #     #[unique] pub username: String,
-#     pub password: String,
-#     pub age: i32,
 # }
-# #[derive(PgEnum, Debug)]
-# pub enum Role {
-#    Admin,
-#    Write,
-#    Read,
-# }
+#
 # #[ergol]
 # pub struct Project {
 #     #[id] pub id: i32,
@@ -158,45 +133,27 @@ and to return tuples of (User, Role) or (Project, Role).
 #     #[many_to_many(projects, Role)] pub users: User,
 # }
 # #[tokio::main]
-# async fn main() -> Result<(), ergol::tokio_postgres::Error> {
-#     let (db, connection) = ergol::connect(
-#         "host=localhost user=ergol password=ergol dbname=ergol2",
-#         ergol::tokio_postgres::NoTls,
-#     )
-#     .await?;
-#     tokio::spawn(async move {
-#         if let Err(e) = connection.await {
-#             eprintln!("connection error: {}", e);
-#         }
-#     });
-# Project::drop_table().execute(&db).await.ok();
-# User::drop_table().execute(&db).await.ok();
-# Role::drop_type().execute(&db).await.ok();
-# Role::create_type().execute(&db).await?;
-# User::create_table().execute(&db).await?;
-# Project::create_table().execute(&db).await?;
-# User::create("thomas", "pa$$w0rd", 28).save(&db).await?;
-# User::create("nicolas", "pa$$w0rd", 28).save(&db).await?;
-let thomas = User::get_by_username("thomas", &db).await?.unwrap();
-let nicolas = User::get_by_username("nicolas", &db).await?.unwrap();
-let project = Project::create("My first project").save(&db).await?;
+# async fn main() -> Result<(), ergol::Error> {
+# let url = std::env::var("DATABASE_URL").expect("the book examples need DATABASE_URL");
+# let (db, connection) = ergol::tokio_postgres::connect(&url, ergol::tokio_postgres::NoTls).await?;
+# tokio::spawn(connection);
+# db.batch_execute("DROP SCHEMA IF EXISTS book_extra_columns CASCADE; CREATE SCHEMA book_extra_columns; SET search_path TO book_extra_columns").await?;
+# db.batch_execute(&ergol::schema::Schema::current().create()).await?;
+let thomas = User::create("thomas").save(&db).await?;
+let nicolas = User::create("nicolas").save(&db).await?;
+let project = Project::create("ergol").save(&db).await?;
+
 project.add_user(&thomas, Role::Admin, &db).await?;
 nicolas.add_project(&project, Role::Read, &db).await?;
 
 for (user, role) in project.users(&db).await? {
-    println!("{} has {:?} rights on project {:?}", user.username, role, project.name);
+    println!("{} has {role:?} rights on {}", user.username, project.name);
 }
 
-let project = Project::create("My second project").save(&db).await?;
-project.add_user(&thomas, Role::Admin, &db).await?;
-
-let project = Project::create("My third project").save(&db).await?;
-project.add_user(&nicolas, Role::Admin, &db).await?;
-project.add_user(&thomas, Role::Read, &db).await?;
-
-for (project, role) in thomas.projects(&db).await? {
-    println!("{} has {:?} rights on project {:?}", thomas.username, role, project.name);
-}
+// Nicolas can now write.
+project.add_user(&nicolas, Role::Write, &db).await?;
+let (_, role) = &nicolas.projects(&db).await?[0];
+assert_eq!(*role, Role::Write);
 # Ok(())
 # }
 ```

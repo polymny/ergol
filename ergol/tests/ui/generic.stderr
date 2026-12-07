@@ -1,0 +1,5 @@
+error: #[ergol] structs cannot be generic
+ --> tests/ui/generic.rs:4:16
+  |
+4 | pub struct User<T> {
+  |                ^^^

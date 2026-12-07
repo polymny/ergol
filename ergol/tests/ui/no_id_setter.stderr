@@ -1,0 +1,8 @@
+error[E0599]: no method named `set_id` found for struct `user::One` in the current scope
+  --> tests/ui/no_id_setter.rs:11:28
+   |
+ 3 | #[ergol]
+   | -------- method `set_id` not found for this struct
+...
+11 |     let _ = User::by_id(1).set_id(2);
+   |                            ^^^^^^ method not found in `user::One`

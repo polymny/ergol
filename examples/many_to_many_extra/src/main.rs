@@ -1,6 +1,7 @@
+use ergol::Error;
 use ergol::prelude::*;
-use ergol::tokio;
-use ergol::tokio_postgres::{Error, NoTls};
+use ergol::schema::Schema;
+use ergol::tokio_postgres::NoTls;
 
 #[rustfmt::skip]
 #[ergol]
@@ -27,7 +28,7 @@ pub struct Project {
 #[rustfmt::skip]
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let (client, connection) = ergol::connect(
+    let (client, connection) = ergol::tokio_postgres::connect(
         "host=localhost user=ergol password=ergol",
         NoTls,
     )
@@ -39,15 +40,10 @@ async fn main() -> Result<(), Error> {
         }
     });
 
-    // Try to delete the database
-    User::drop_table().execute(&client).await.ok();
-    Project::drop_table().execute(&client).await.ok();
-    Role::drop_type().execute(&client).await.ok();
-
-    // Create the tables
-    Role::create_type().execute(&client).await?;
-    User::create_table().execute(&client).await?;
-    Project::create_table().execute(&client).await?;
+    // Recreate the database
+    let schema = Schema::current();
+    client.batch_execute(&schema.drop()).await?;
+    client.batch_execute(&schema.create()).await?;
 
     // Create users
     User::create("graydon").save(&client).await?;
@@ -55,8 +51,8 @@ async fn main() -> Result<(), Error> {
     User::create("nico").save(&client).await?;
     User::create("tforgione").save(&client).await?;
 
-    let tforgione = User::get_by_username("tforgione", &client).await?.unwrap();
-    let graydon = User::get_by_username("graydon", &client).await?.unwrap();
+    let tforgione = User::by_username("tforgione").fetch(&client).await?.unwrap();
+    let graydon = User::by_username("graydon").fetch(&client).await?.unwrap();
 
     let project = Project::create("My first project").save(&client).await?;
     project.add_user(&tforgione, Role::Admin, &client).await?;
@@ -77,13 +73,14 @@ async fn main() -> Result<(), Error> {
         println!("{} has {:?} rights on project {:?}", tforgione.username, role, project.name);
     }
 
-    tforgione.update_role(&project, Role::Admin, &client).await?;
+    // Adding an existing link updates its role (was `update_role` in ergol 0.1).
+    tforgione.add_project(&project, Role::Admin, &client).await?;
 
     for (project, role) in tforgione.projects(&client).await? {
         println!("{} has {:?} rights on project {:?}", tforgione.username, role, project.name);
     }
 
-    project.update_role(&tforgione, Role::Write, &client).await?;
+    project.add_user(&tforgione, Role::Write, &client).await?;
 
     for (project, role) in tforgione.projects(&client).await? {
         println!("{} has {:?} rights on project {:?}", tforgione.username, role, project.name);

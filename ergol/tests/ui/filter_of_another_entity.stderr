@@ -1,0 +1,33 @@
+error[E0308]: mismatched types
+  --> tests/ui/filter_of_another_entity.rs:18:35
+   |
+18 |     let _ = User::select().filter(post::title.eq("x"));
+   |                            ------ ^^^^^^^^^^^^^^^^^^^ expected `Filter<User>`, found `Filter<Post>`
+   |                            |
+   |                            arguments to this method are incorrect
+   |
+   = note: expected struct `Filter<User>`
+              found struct `Filter<Post>`
+note: method defined here
+  --> tests/ui/filter_of_another_entity.rs:3:1
+   |
+ 3 | #[ergol]
+   | ^^^^^^^^
+note: the `filter` call is resolved to the method in `user::Many`, shadowing the method of the same name on trait `std::iter::Iterator`
+  --> tests/ui/filter_of_another_entity.rs:18:28
+   |
+18 |     let _ = User::select().filter(post::title.eq("x"));
+   |                            ^^^^^^ refers to `user::Many::filter`
+   = note: additionally, there are 2 other available methods that aren't in scope
+   = note: this error originates in the macro `ergol::__handles` which comes from the expansion of the attribute macro `ergol` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: you might have meant to call one of the other methods; you can use the fully-qualified path to call one of them explicitly
+   |
+18 -     let _ = User::select().filter(post::title.eq("x"));
+18 +     let _ = <_ as std::iter::Iterator>::filter::<_>(User::select(), post::title.eq("x"));
+   |
+18 -     let _ = User::select().filter(post::title.eq("x"));
+18 +     let _ = <_ as futures_util::stream::stream::StreamExt>::filter::<_, _>(User::select(), post::title.eq("x"));
+   |
+18 -     let _ = User::select().filter(post::title.eq("x"));
+18 +     let _ = <_ as fallible_iterator::FallibleIterator>::filter::<_>(User::select(), post::title.eq("x"));
+   |

@@ -1,0 +1,5 @@
+use basic as _; // links the #[ergol] structs of the library
+
+fn main() {
+    ergol::cli::main()
+}

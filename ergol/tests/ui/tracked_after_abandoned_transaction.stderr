@@ -1,0 +1,22 @@
+error[E0597]: `tx` does not live long enough
+  --> tests/ui/tracked_after_abandoned_transaction.rs:16:30
+   |
+14 |     let mut user = {
+   |         -------- borrow later stored here
+15 |         let tx = db.transaction().await?;
+   |             -- binding `tx` declared here
+16 |         User::by_id(1).fetch(&tx).await?.unwrap()
+   |                              ^^^ borrowed value does not live long enough
+17 |     };
+   |     - `tx` dropped here while still borrowed
+
+error[E0502]: cannot borrow `*db` as immutable because it is also borrowed as mutable
+  --> tests/ui/tracked_after_abandoned_transaction.rs:18:15
+   |
+15 |         let tx = db.transaction().await?;
+   |                  -- mutable borrow occurs here
+...
+18 |     user.save(&*db).await?;
+   |          ---- ^^^^ immutable borrow occurs here
+   |          |
+   |          mutable borrow later used by call

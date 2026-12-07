@@ -1,0 +1,10 @@
+error[E0599]: no method named `fetch` found for struct `user::Update` in the current scope
+  --> tests/ui/fetch_after_set.rs:11:42
+   |
+ 3 | #[ergol]
+   | -------- method `fetch` not found for this struct
+...
+11 |     let _ = User::by_id(1).set_name("x").fetch(db).await;
+   |             --------------               ^^^^^ method not found in `user::Update`
+   |             |
+   |             method `fetch` is available on `user::One`

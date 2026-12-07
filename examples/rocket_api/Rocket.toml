@@ -1,0 +1,2 @@
+[default.databases.db]
+url = "postgres://ergol:ergol@localhost/ergol"

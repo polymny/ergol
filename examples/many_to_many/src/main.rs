@@ -1,11 +1,12 @@
+use ergol::Error;
 use ergol::prelude::*;
-use ergol::tokio;
+use ergol::schema::Schema;
+use ergol::tokio_postgres::NoTls;
 use ergol::tokio_postgres::types::Json;
-use ergol::tokio_postgres::{Error, NoTls};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Data {
     x: f64,
     y: f64,
@@ -28,7 +29,7 @@ pub struct User {
     pub json: Json<Data>,
 }
 
-#[derive(PgEnum, Copy, Clone, Debug)]
+#[derive(PgEnum, Copy, Clone, Debug, PartialEq)]
 pub enum Gender {
     Male,
     Female,
@@ -46,7 +47,7 @@ pub struct Project {
 #[rustfmt::skip]
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let (client, connection) = ergol::connect(
+    let (client, connection) = ergol::tokio_postgres::connect(
         "host=localhost user=ergol password=ergol",
         NoTls,
     )
@@ -58,15 +59,10 @@ async fn main() -> Result<(), Error> {
         }
     });
 
-    // Try to delete the database
-    User::drop_table().execute(&client).await.ok();
-    Project::drop_table().execute(&client).await.ok();
-    Gender::drop_type().execute(&client).await.ok();
-
-    // Create the tables
-    Gender::create_type().execute(&client).await?;
-    User::create_table().execute(&client).await?;
-    Project::create_table().execute(&client).await?;
+    // Recreate the database
+    let schema = Schema::current();
+    client.batch_execute(&schema.drop()).await?;
+    client.batch_execute(&schema.create()).await?;
 
     // Create users
     User::create("graydon", "graydon@example.com", None, Gender::Male, Data::new()).save(&client).await?;
@@ -74,8 +70,8 @@ async fn main() -> Result<(), Error> {
     User::create("nico", "nico@example.com", None, Gender::Male, Data::new()).save(&client).await?;
     User::create("tforgione", "thomas@forgione.fr", Some(28), Gender::Male, Data::new()).save(&client).await?;
 
-    let tforgione = User::get_by_username("tforgione", &client).await?.unwrap();
-    let graydon = User::get_by_username("graydon", &client).await?.unwrap();
+    let tforgione = User::by_username("tforgione").fetch(&client).await?.unwrap();
+    let graydon = User::by_username("graydon").fetch(&client).await?.unwrap();
 
     let project = Project::create("My first project").save(&client).await?;
     project.add_owner(&tforgione, &client).await?;

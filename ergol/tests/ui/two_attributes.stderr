@@ -1,0 +1,5 @@
+error: a field takes at most one ergol attribute
+ --> tests/ui/two_attributes.rs:7:9
+  |
+7 |     pub id: i32,
+  |         ^^

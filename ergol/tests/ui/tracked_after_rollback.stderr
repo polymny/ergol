@@ -1,0 +1,23 @@
+error[E0505]: cannot move out of `tx` because it is borrowed
+  --> tests/ui/tracked_after_rollback.rs:18:5
+   |
+14 |     let tx = db.transaction().await?;
+   |         -- binding `tx` declared here
+15 |     let mut user = User::by_id(1).fetch(&tx).await?.unwrap();
+   |                                         --- borrow of `tx` occurs here
+...
+18 |     tx.rollback().await?;
+   |     ^^ move out of `tx` occurs here
+19 |     user.save(&*db).await?;
+   |     ---- borrow later used here
+
+error[E0502]: cannot borrow `*db` as immutable because it is also borrowed as mutable
+  --> tests/ui/tracked_after_rollback.rs:19:15
+   |
+14 |     let tx = db.transaction().await?;
+   |              -- mutable borrow occurs here
+...
+19 |     user.save(&*db).await?;
+   |          ---- ^^^^ immutable borrow occurs here
+   |          |
+   |          mutable borrow later used by call

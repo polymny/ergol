@@ -1,0 +1,5 @@
+error: only one field can be marked #[id]
+ --> tests/ui/two_ids.rs:8:9
+  |
+8 |     pub other: i32,
+  |         ^^^^^
