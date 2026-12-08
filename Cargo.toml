@@ -3,7 +3,7 @@ resolver = "3"
 members = ["ergol", "ergol-macros", "examples/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.0-beta.1"
 edition = "2024"
 # Let chains (1.88); uuid 1.29, rusqlite 0.43 and rocket 0.5.4 need 1.89.
 rust-version = "1.89"
